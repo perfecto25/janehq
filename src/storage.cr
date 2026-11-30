@@ -97,6 +97,12 @@ module JaneHQ
     def alert? : Bool
       @status == "alert"
     end
+
+    # The agent reports "Not monitored: outside schedule ..." for a check whose
+    # schedule window is closed; it is neither ok nor alerting.
+    def not_monitored? : Bool
+      !alert? && @message.starts_with?("Not monitored")
+    end
   end
 
   # A row from the `host_groups` table. The seeded "All Hosts" group is the

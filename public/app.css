@@ -238,6 +238,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 }
 .badge-ok { background: rgba(var(--ok-rgb), 0.15); color: var(--ok); }
 .badge-alert { background: rgba(var(--alert-rgb), 0.15); color: var(--alert); }
+.badge-idle { background: rgba(128, 128, 128, 0.22); color: var(--muted); }
 .badge-stale { background: rgba(var(--stale-rgb), 0.2); color: var(--stale); }
 
 .page-head-row {

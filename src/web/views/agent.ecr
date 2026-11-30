@@ -31,10 +31,12 @@
     </thead>
     <tbody>
       <% checks.each do |c| %>
-        <tr class="<%= c.alert? ? "row-alert" : "row-ok" %>">
+        <tr class="<%= c.alert? ? "row-alert" : (c.not_monitored? ? "row-ok row-idle" : "row-ok") %>">
           <td>
             <% if c.alert? %>
               <span class="badge badge-alert">alert</span>
+            <% elsif c.not_monitored? %>
+              <span class="badge badge-idle" title="Not monitored right now (outside its schedule)">ok</span>
             <% else %>
               <span class="badge badge-ok">ok</span>
             <% end %>
