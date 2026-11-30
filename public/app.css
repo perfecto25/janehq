@@ -304,6 +304,25 @@ section { margin-top: 2rem; }
 }
 .field.grow { flex: 1 1 260px; max-width: none; }
 
+/* THEN actions: one card per delivery, each with its own frequency. */
+.action-list { display: flex; flex-direction: column; gap: 0.6rem; margin-bottom: 0.75rem; }
+.action-card {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.6rem 0.8rem 0.8rem;
+}
+.action-card .rule-row + .rule-row { margin-top: 0.6rem; }
+.action-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.4rem;
+}
+.action-title { color: var(--muted); font-size: 0.85rem; font-weight: 600; }
+.action-remove.is-hidden { display: none; }
+.action-summary + .action-summary { margin-top: 0.6rem; padding-top: 0.6rem; border-top: 1px solid var(--border); }
+
 .switch { display: inline-flex; align-items: center; gap: 0.4rem; color: var(--muted); cursor: pointer; }
 .switch input { accent-color: var(--accent); }
 

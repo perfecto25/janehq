@@ -17,7 +17,7 @@
         <th>Alert Group</th>
         <th>Watching</th>
         <th>Conditions</th>
-        <th>Action</th>
+        <th>Actions</th>
         <th></th>
       </tr>
     </thead>
@@ -44,16 +44,19 @@
             <div><span class="muted">Event</span> <%= HTML.escape(g.event_summary) %></div>
           </td>
           <td class="small">
-            <div><%= HTML.escape(g.alert_type_label) %></div>
-            <div class="muted mono"><%= HTML.escape(g.alert_target) %></div>
-            <br>
-            Alert Frequency
-            <div class="muted">
-              <%= HTML.escape(g.alert_count_label) %>
-              <% if g.alert_count == "recurring" %>
-                 (<%= HTML.escape(g.alert_frequency_label) %>)
-              <% end %>
-            </div>
+            <% if actions[g.id].empty? %>
+              <span class="muted small">no actions</span>
+            <% end %>
+            <% actions[g.id].each do |a| %>
+              <div class="action-summary">
+                <div><%= HTML.escape(a.type_label) %></div>
+                <div class="muted mono"><%= HTML.escape(a.alert_target) %></div>
+                <div class="muted">
+                  <%= HTML.escape(a.count_label) %>
+                  <% if a.recurring? %>(<%= HTML.escape(a.frequency_label) %>)<% end %>
+                </div>
+              </div>
+            <% end %>
           </td>
           <td class="row-actions">
             <div class="actions">

@@ -47,6 +47,56 @@ module JaneHQ
     end
   end
 
+  # One THEN clause of an alert group: how to deliver the alert and how often.
+  # A rule can carry several (e.g. email the team hourly and ping Slack once).
+  struct AlertAction
+    getter alert_type : String
+    getter alert_target : String
+    getter alert_count : String
+    getter alert_frequency_minutes : Int32
+
+    def initialize(@alert_type, @alert_target,
+                   @alert_count = AlertRules::DEFAULT_ALERT_COUNT,
+                   @alert_frequency_minutes = AlertRules::DEFAULT_ALERT_FREQUENCY_MINUTES)
+    end
+
+    # What a freshly added action starts as.
+    def self.default : AlertAction
+      new(AlertRules::DEFAULT_ALERT_TYPE, "")
+    end
+
+    def validate : String?
+      type = AlertRules.alert_type?(@alert_type)
+      return "Choose an alert type." if type.nil?
+      return "#{type.target_label} is required." if @alert_target.blank?
+      if type.value == "email" && !@alert_target.includes?('@')
+        return "#{@alert_target.inspect} does not look like an email address."
+      end
+      return "Choose how many alerts to send." if AlertRules.alert_count?(@alert_count).nil?
+      nil
+    end
+
+    def recurring? : Bool
+      @alert_count == "recurring"
+    end
+
+    def type : AlertRules::AlertType
+      AlertRules.alert_type(@alert_type)
+    end
+
+    def type_label : String
+      AlertRules.alert_type?(@alert_type).try(&.label) || @alert_type
+    end
+
+    def count_label : String
+      AlertRules.alert_count(@alert_count).label
+    end
+
+    def frequency_label : String
+      AlertRules.alert_frequency_label(@alert_frequency_minutes)
+    end
+  end
+
   # The condition and action vocabularies an alert group is built from. Kept
   # here (not in the DB) because they are properties of the Jane agent's check
   # families, not user data.

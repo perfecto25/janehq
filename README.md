@@ -6,6 +6,12 @@ TODO: Write a description here
 
 TODO: Write installation instructions here
 
+
+
+## Building
+
+crystal build src/server.cr -o bin/janehq
+
 ## Usage
 
 TODO: Write usage instructions here

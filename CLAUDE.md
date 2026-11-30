@@ -39,7 +39,7 @@ port = 25900
 
 ## Tests / checks
 ```bash
-crystal spec                 # 17 examples (wire decode, persist, ordering, staleness,
+crystal spec                 # 18 examples (wire decode, persist, ordering, staleness,
                              # host groups, alert groups, check-name -> event mapping)
 crystal tool format --check
 ```
@@ -67,7 +67,7 @@ src/web/groups.cr          host group CRUD (list, new, create, edit, update, del
 src/web/alert_groups.cr    alert group CRUD + AlertGroupForm (parse/validate the rule form)
 src/web/admin.cr           placeholder page for the unbuilt /users; /alerts -> /alert-groups
 src/web/views/*.ecr        layout, layout_bare, login, dashboard, _agents, _glance, agent,
-                           host_groups, group_form, alert_groups, alert_group_form, placeholder
+                           host_groups, group_form, alert_groups, alert_group_form, _alert_action, placeholder
 public/{app.css,htmx.min.js,glance.js,nav.js,groups.js,alerts.js,logo.svg}
 ```
 
@@ -105,8 +105,11 @@ means "any"**. `alert_group_targets` is what the rule watches: `kind` is `host`
 because the form picks from a single list; forms post them as `host:web-01` /
 `group:3` tokens (`AlertTarget.parse`). The Service choices are the distinct
 `checks.name` values agents have reported; `AlertRules.event_for` maps such a name
-("Process nginx") to its event family ("process"). **Delivery is not implemented** —
-`alert_type`/`alert_target` are stored and displayed only.
+("Process nginx") to its event family ("process"). A rule's THEN clauses live in `alert_group_actions` (one row per action,
+ordered by `position`, each with its own `alert_type`/`alert_target`/`alert_count`/
+`alert_frequency_minutes`; `AlertAction` in `alert_rules.cr`). Older DBs kept a single
+action as columns on `alert_groups` — `migrate_legacy_actions!` copies them over and
+drops the columns. **Delivery is not implemented** — actions are stored and displayed only.
 
 `host_groups` + `host_group_members` hold user-defined groups. Membership is keyed by
 **hostname** (the agent's only wire identifier), so a host can be grouped before it ever
@@ -128,6 +131,9 @@ means "everything" — and the storage layer's update/delete are no-ops against 
   repeated `targets`/`services`/`statuses`/`events` params and renders each collapsed
   label itself). `alerts.js` only adds the live summary, filter, clear, one-open-at-a-time
   behaviour, and swapping the destination field to match the Alert Type.
+- Actions are cards (`_alert_action.ecr`) that each post `action_type`/`action_target`/
+  `action_count`/`action_frequency_minutes`; the server pairs the Nth of each. "+ Add
+  action" clones a blank card from a `<template>` (JS required for adding/removing).
 - ECR paths in `render` are resolved relative to the CWD at compile time — build/run from
   the project root.
 

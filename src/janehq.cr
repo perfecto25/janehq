@@ -10,7 +10,9 @@ require "./web/server"
 #   * the msgpack ingest server (default :25900) for agent reports, and
 #   * the Kemal web console (default :80) with an admin login + dashboard.
 module JaneHQ
-  VERSION = "0.1.0"
+  {% begin %}
+  VERSION = {{ `shards version "#{__DIR__}"`.chomp.stringify.downcase }}
+  {% end %}
 
   # Cache-busting token appended to /public asset URLs. Kemal's
   # StaticFileHandler only sends ETag/Last-Modified, so browsers happily serve

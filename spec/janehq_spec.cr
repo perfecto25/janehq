@@ -199,8 +199,10 @@ describe "alert groups" do
         ["Filesystem root"],
         ["failed", "changed"],
         ["filesystem_space"],
-        "email",
-        "qbalerts@example.com",
+        [
+          JaneHQ::AlertAction.new("email", "qbalerts@example.com", "recurring", 60),
+          JaneHQ::AlertAction.new("slack", "https://hooks.slack.com/x"),
+        ],
       )
 
       rule = storage.alert_group_by_id(id).not_nil!
@@ -209,8 +211,15 @@ describe "alert groups" do
       rule.services.should eq ["Filesystem root"]
       rule.statuses.should eq ["failed", "changed"]
       rule.events.should eq ["filesystem_space"]
-      rule.alert_type_label.should eq "Send email"
-      rule.alert_target.should eq "qbalerts@example.com"
+
+      # Actions keep their order, and each its own frequency.
+      email, slack = storage.alert_group_actions(id)
+      email.type_label.should eq "Send email"
+      email.alert_target.should eq "qbalerts@example.com"
+      email.recurring?.should be_true
+      email.frequency_label.should eq "every 1 hour"
+      slack.type_label.should eq "Slack alert"
+      slack.recurring?.should be_false
 
       # Host groups sort first and carry their current name.
       storage.alert_group_targets(id).map(&.display)
@@ -221,7 +230,7 @@ describe "alert groups" do
   it "treats empty service, state and event lists as \"any\"" do
     with_storage do |storage|
       id = storage.create_alert_group("Everything", [JaneHQ::AlertTarget.host("web-01")],
-        [] of String, [] of String, [] of String, "slack", "https://hooks.slack.com/x")
+        [] of String, [] of String, [] of String, [JaneHQ::AlertAction.new("slack", "https://hooks.slack.com/x")])
 
       rule = storage.alert_group_by_id(id).not_nil!
       rule.service_summary.should eq "Any Service"
@@ -233,10 +242,10 @@ describe "alert groups" do
   it "replaces targets and conditions on update, and toggles enabled" do
     with_storage do |storage|
       id = storage.create_alert_group("Rule", [JaneHQ::AlertTarget.host("web-01")],
-        [] of String, ["failed"], [] of String, "email", "a@example.com")
+        [] of String, ["failed"], [] of String, [JaneHQ::AlertAction.new("email", "a@example.com")])
 
       storage.update_alert_group(id, "Renamed", [JaneHQ::AlertTarget.host("db-01")],
-        ["CPU Usage"], ["succeeded"], ["cpu_usage"], "exec", "/bin/true", false)
+        ["CPU Usage"], ["succeeded"], ["cpu_usage"], [JaneHQ::AlertAction.new("exec", "/bin/true")], false)
 
       rule = storage.alert_group_by_id(id).not_nil!
       rule.name.should eq "Renamed"
@@ -244,6 +253,7 @@ describe "alert groups" do
       rule.services.should eq ["CPU Usage"]
       rule.statuses.should eq ["succeeded"]
       storage.alert_group_targets(id).map(&.ref).should eq ["db-01"]
+      storage.alert_group_actions(id).map(&.alert_target).should eq ["/bin/true"]
 
       storage.set_alert_group_enabled(id, true)
       storage.alert_group_by_id(id).not_nil!.enabled.should be_true
@@ -251,6 +261,44 @@ describe "alert groups" do
       storage.delete_alert_group(id)
       storage.alert_group_by_id(id).should be_nil
       storage.alert_group_targets(id).should be_empty
+      storage.alert_group_actions(id).should be_empty
+    end
+  end
+
+  it "moves a pre-multi-action rule's single action into alert_group_actions" do
+    path = File.tempname("janehq_spec", ".db")
+    begin
+      DB.open("sqlite3:#{path}") do |db|
+        db.exec "CREATE TABLE alert_groups (id INTEGER PRIMARY KEY AUTOINCREMENT, " \
+                "name TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL DEFAULT 1, " \
+                "services TEXT NOT NULL DEFAULT '[]', statuses TEXT NOT NULL DEFAULT '[]', " \
+                "events TEXT NOT NULL DEFAULT '[]', alert_type TEXT NOT NULL DEFAULT 'email', " \
+                "alert_target TEXT NOT NULL DEFAULT '', alert_count TEXT NOT NULL DEFAULT 'once', " \
+                "alert_frequency_minutes INTEGER NOT NULL DEFAULT 5, created_at INTEGER NOT NULL)"
+        db.exec "INSERT INTO alert_groups (name, alert_type, alert_target, alert_count, " \
+                "alert_frequency_minutes, created_at) VALUES ('Old', 'email', 'a@example.com', 'recurring', 60, 0)"
+      end
+
+      storage = JaneHQ::Storage.new(path)
+      begin
+        rule = storage.all_alert_groups.first
+        rule.name.should eq "Old"
+        action = storage.alert_group_actions(rule.id).first
+        action.alert_target.should eq "a@example.com"
+        action.alert_frequency_minutes.should eq 60
+      ensure
+        storage.close
+      end
+
+      # Idempotent: the legacy columns are gone, so reopening copies nothing.
+      storage = JaneHQ::Storage.new(path)
+      begin
+        storage.alert_group_actions(storage.all_alert_groups.first.id).size.should eq 1
+      ensure
+        storage.close
+      end
+    ensure
+      ["", "-wal", "-shm"].each { |ext| File.delete("#{path}#{ext}") if File.exists?("#{path}#{ext}") }
     end
   end
 
@@ -259,7 +307,7 @@ describe "alert groups" do
       prod = storage.create_group("Prod", ["web-01"])
       id = storage.create_alert_group("Rule",
         [JaneHQ::AlertTarget.new("group", prod.to_s), JaneHQ::AlertTarget.host("web-01")],
-        [] of String, ["failed"], [] of String, "email", "a@example.com")
+        [] of String, ["failed"], [] of String, [JaneHQ::AlertAction.new("email", "a@example.com")])
 
       storage.delete_group(prod)
 
@@ -272,7 +320,7 @@ describe "alert groups" do
       default = storage.default_group
       id = storage.create_alert_group("Rule",
         [JaneHQ::AlertTarget.new("group", default.id.to_s)],
-        [] of String, ["failed"], [] of String, "email", "a@example.com")
+        [] of String, ["failed"], [] of String, [JaneHQ::AlertAction.new("email", "a@example.com")])
 
       storage.delete_group(default.id)
 

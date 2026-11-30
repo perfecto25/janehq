@@ -72,26 +72,65 @@
     if (e.key === 'Escape') closeAll(null);
   });
 
+  // --- Actions: a list of THEN cards, each with its own type + frequency ---
+  var list = document.getElementById('action-list');
+  var template = document.getElementById('action-template');
+  var add = document.getElementById('add-action');
+  if (!list) return;
+
+  function cards() {
+    return Array.prototype.slice.call(list.querySelectorAll('[data-action]'));
+  }
+
   // The destination field's label and placeholder follow the alert type.
-  var type = document.getElementById('alert-type');
-  var label = document.getElementById('alert-target-label');
-  var target = document.getElementById('alert-target');
-  if (type && label && target) {
-    type.addEventListener('change', function () {
-      var opt = type.options[type.selectedIndex];
-      label.textContent = opt.dataset.targetLabel;
-      target.placeholder = opt.dataset.placeholder;
+  function syncType(card) {
+    var type = card.querySelector('.action-type');
+    var opt = type.options[type.selectedIndex];
+    card.querySelector('.action-target-label').textContent = opt.dataset.targetLabel;
+    card.querySelector('.action-target').placeholder = opt.dataset.placeholder;
+  }
+
+  // Time Frequency only matters once # of Alerts is "recurring".
+  function syncFrequency(card) {
+    var count = card.querySelector('.action-count');
+    card.querySelector('.action-frequency').classList.toggle('is-hidden', count.value !== 'recurring');
+  }
+
+  // Renumber the cards, and only offer Remove when there is more than one.
+  function syncList() {
+    var all = cards();
+    all.forEach(function (card, i) {
+      card.querySelector('.action-number').textContent = i + 1;
+      card.querySelector('.action-remove').classList.toggle('is-hidden', all.length < 2);
     });
   }
 
-  // Time Frequency only matters once alert_count is "recurring".
-  var count = document.getElementById('alert-count');
-  var frequencyField = document.getElementById('alert-frequency-field');
-  if (count && frequencyField) {
-    var syncFrequency = function () {
-      frequencyField.classList.toggle('is-hidden', count.value !== 'recurring');
-    };
-    count.addEventListener('change', syncFrequency);
-    syncFrequency();
+  cards().forEach(syncFrequency);
+  syncList();
+
+  list.addEventListener('change', function (e) {
+    var card = e.target.closest('[data-action]');
+    if (!card) return;
+    if (e.target.classList.contains('action-type')) syncType(card);
+    if (e.target.classList.contains('action-count')) syncFrequency(card);
+  });
+
+  list.addEventListener('click', function (e) {
+    if (!e.target.closest('.action-remove')) return;
+    var card = e.target.closest('[data-action]');
+    if (card && cards().length > 1) {
+      card.remove();
+      syncList();
+    }
+  });
+
+  if (add && template) {
+    add.addEventListener('click', function () {
+      var card = template.content.firstElementChild.cloneNode(true);
+      list.appendChild(card);
+      syncFrequency(card);
+      syncList();
+      card.querySelector('.action-target').focus();
+    });
   }
 })();

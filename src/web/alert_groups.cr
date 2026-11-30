@@ -10,16 +10,13 @@ module JaneHQ
       getter services : Array(String)
       getter statuses : Array(String)
       getter events : Array(String)
-      getter alert_type : String
-      getter alert_target : String
-      getter alert_count : String
-      getter alert_frequency_minutes : Int32
+      getter actions : Array(AlertAction)
 
-      def initialize(@name, @enabled, @targets, @services, @statuses, @events,
-                     @alert_type, @alert_target, @alert_count, @alert_frequency_minutes)
+      def initialize(@name, @enabled, @targets, @services, @statuses, @events, @actions)
       end
 
-      # A blank form: watching nothing yet, with M/Monit's default statuses.
+      # A blank form: watching nothing yet, with M/Monit's default statuses
+      # and one empty action to fill in.
       def self.defaults : AlertGroupForm
         new(
           name: "",
@@ -28,21 +25,20 @@ module JaneHQ
           services: [] of String,
           statuses: AlertRules::DEFAULT_STATUSES,
           events: [] of String,
-          alert_type: AlertRules::DEFAULT_ALERT_TYPE,
-          alert_target: "",
-          alert_count: AlertRules::DEFAULT_ALERT_COUNT,
-          alert_frequency_minutes: AlertRules::DEFAULT_ALERT_FREQUENCY_MINUTES,
+          actions: [AlertAction.default],
         )
       end
 
-      def self.from_record(record : AlertGroupRecord, targets : Array(AlertTarget)) : AlertGroupForm
+      def self.from_record(record : AlertGroupRecord, targets : Array(AlertTarget),
+                           actions : Array(AlertAction)) : AlertGroupForm
         new(record.name, record.enabled, targets, record.services,
-          record.statuses, record.events, record.alert_type, record.alert_target,
-          record.alert_count, record.alert_frequency_minutes)
+          record.statuses, record.events, actions.empty? ? [AlertAction.default] : actions)
       end
 
       # The pickers are plain checkbox groups (so the form works without JS),
-      # which means each arrives as a repeated body param.
+      # which means each arrives as a repeated body param. Actions likewise:
+      # every action card posts all four `action_*` fields, so the Nth value
+      # of each belongs to the Nth action.
       def self.from_params(env) : AlertGroupForm
         body = env.params.body
         new(
@@ -52,25 +48,37 @@ module JaneHQ
           body.fetch_all("services").map(&.strip).reject(&.blank?).uniq,
           AlertRules.known_statuses(body.fetch_all("statuses")),
           AlertRules.known_events(body.fetch_all("events")),
-          (body["alert_type"]? || "").strip,
-          (body["alert_target"]? || "").strip,
-          (body["alert_count"]? || "").strip,
-          (body["alert_frequency_minutes"]? || "").to_i? || AlertRules::DEFAULT_ALERT_FREQUENCY_MINUTES,
+          actions_from(body),
         )
+      end
+
+      private def self.actions_from(body) : Array(AlertAction)
+        types = body.fetch_all("action_type")
+        targets = body.fetch_all("action_target")
+        counts = body.fetch_all("action_count")
+        frequencies = body.fetch_all("action_frequency_minutes")
+
+        types.map_with_index do |type, i|
+          AlertAction.new(
+            type.strip,
+            (targets[i]? || "").strip,
+            (counts[i]? || "").strip,
+            frequencies[i]?.try(&.to_i?) || AlertRules::DEFAULT_ALERT_FREQUENCY_MINUTES,
+          )
+        end
       end
 
       def validate : String?
         return "Give the alert group a name." if @name.blank?
         return "Name is too long (60 characters max)." if @name.size > 60
         return "Pick at least one host or host group to watch." if @targets.empty?
+        return "Add at least one action." if @actions.empty?
 
-        type = AlertRules.alert_type?(@alert_type)
-        return "Choose an alert type." if type.nil?
-        return "#{type.target_label} is required." if @alert_target.blank?
-        if type.value == "email" && !@alert_target.includes?('@')
-          return "#{@alert_target.inspect} does not look like an email address."
+        @actions.each_with_index do |action, i|
+          if error = action.validate
+            return @actions.size > 1 ? "Action #{i + 1}: #{error}" : error
+          end
         end
-        return "Choose how many alerts to send." if AlertRules.alert_count?(@alert_count).nil?
         nil
       end
 
@@ -100,20 +108,17 @@ module JaneHQ
       def event_summary : String
         AlertRules.event_labels(@events).join(", ").presence || "Any Event"
       end
-
-      def recurring? : Bool
-        @alert_count == "recurring"
-      end
     end
 
     # Alert group admin: list, create, edit, enable/disable, delete. An alert
     # group is one rule — hosts/host groups to watch, which check results
-    # qualify (service, status, event), and how to deliver the alert. Delivery
-    # itself is not built yet; rules are stored and displayed only.
+    # qualify (service, status, event), and one or more ways to deliver the
+    # alert. Delivery itself is not built yet; rules are stored and displayed only.
     def self.define_alert_group_routes
       get "/alert-groups" do |env|
         alert_groups = storage.all_alert_groups
         targets = alert_groups.to_h { |g| {g.id, storage.alert_group_targets(g.id)} }
+        actions = alert_groups.to_h { |g| {g.id, storage.alert_group_actions(g.id)} }
         render "src/web/views/alert_groups.ecr", "src/web/views/layout.ecr"
       end
 
@@ -134,8 +139,7 @@ module JaneHQ
         if error.nil?
           begin
             storage.create_alert_group(form.name, form.targets, form.services,
-              form.statuses, form.events, form.alert_type, form.alert_target,
-              form.alert_count, form.alert_frequency_minutes, form.enabled)
+              form.statuses, form.events, form.actions, form.enabled)
             env.redirect "/alert-groups"
           rescue
             error = "Could not save: an alert group named #{form.name.inspect} already exists."
@@ -156,7 +160,8 @@ module JaneHQ
         if group.nil?
           halt env, 404, "Unknown alert group"
         else
-          form = AlertGroupForm.from_record(group, storage.alert_group_targets(group.id))
+          form = AlertGroupForm.from_record(group, storage.alert_group_targets(group.id),
+            storage.alert_group_actions(group.id))
           error = nil
           host_groups = storage.all_groups
           hostnames = storage.all_agents.map(&.hostname).sort
@@ -176,9 +181,8 @@ module JaneHQ
           if error.nil?
             begin
               storage.update_alert_group(group.id, form.name, form.targets,
-                form.services, form.statuses, form.events, form.alert_type,
-                form.alert_target, form.enabled, form.alert_count,
-                form.alert_frequency_minutes)
+                form.services, form.statuses, form.events, form.actions,
+                form.enabled)
               env.redirect "/alert-groups"
             rescue
               error = "Could not save: an alert group named #{form.name.inspect} already exists."

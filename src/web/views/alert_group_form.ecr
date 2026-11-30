@@ -1,5 +1,4 @@
 <% editing = !group.nil? %>
-<% selected_type = JaneHQ::AlertRules.alert_type(form.alert_type) %>
 <div class="page-head">
   <p><a href="/alert-groups">&larr; Alerts</a></p>
   <h1><%= editing ? "Edit Alert Group" : "New Alert Group" %></h1>
@@ -139,49 +138,25 @@
       </details>
     </div>
 
-    <p class="rule-lead">THEN perform the following action:</p>
+    <p class="rule-lead">THEN perform <em>each</em> of the following actions:</p>
 
-    <div class="rule-row">
-      <select name="alert_type" id="alert-type">
-        <% JaneHQ::AlertRules::ALERT_TYPES.each do |type| %>
-          <option value="<%= type.value %>"
-                  data-target-label="<%= HTML.escape(type.target_label) %>"
-                  data-placeholder="<%= HTML.escape(type.placeholder) %>"
-                  <%= type.value == selected_type.value ? "selected" : "" %>><%= type.label %></option>
-        <% end %>
-      </select>
-
-      <label class="field grow">
-        <span id="alert-target-label"><%= HTML.escape(selected_type.target_label) %></span>
-        <input type="text" name="alert_target" id="alert-target"
-               value="<%= HTML.escape(form.alert_target) %>"
-               placeholder="<%= HTML.escape(selected_type.placeholder) %>" required>
-      </label>
+    <%# Each card posts the four action_* fields; AlertGroupForm pairs them up by position. %>
+    <div class="action-list" id="action-list">
+      <% form.actions.each_with_index do |action, i| %>
+        <% number = i + 1 %>
+        <%= render "src/web/views/_alert_action.ecr" %>
+      <% end %>
     </div>
 
-    <p class="muted small">Delivery is not implemented yet — the destination is stored for when it is.</p>
+    <template id="action-template">
+      <% action = JaneHQ::AlertAction.default %>
+      <% number = 0 %>
+      <%= render "src/web/views/_alert_action.ecr" %>
+    </template>
 
-    <p class="rule-lead">Alert Frequency:</p>
+    <button type="button" class="btn" id="add-action">+ Add action</button>
 
-    <div class="rule-row">
-      <label class="field">
-        <span># of Alerts</span>
-        <select name="alert_count" id="alert-count">
-          <% JaneHQ::AlertRules::ALERT_COUNTS.each do |count| %>
-            <option value="<%= count.value %>" <%= count.value == form.alert_count ? "selected" : "" %>><%= count.label %></option>
-          <% end %>
-        </select>
-      </label>
-
-      <label class="field" id="alert-frequency-field">
-        <span>Time Frequency</span>
-        <select name="alert_frequency_minutes" id="alert-frequency">
-          <% JaneHQ::AlertRules::ALERT_FREQUENCIES.each do |freq| %>
-            <option value="<%= freq.value %>" <%= freq.value == form.alert_frequency_minutes.to_s ? "selected" : "" %>><%= freq.label %></option>
-          <% end %>
-        </select>
-      </label>
-    </div>
+    <p class="muted small">Delivery is not implemented yet — destinations are stored for when it is.</p>
   </div>
 
   <div class="form-actions">
