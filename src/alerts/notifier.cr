@@ -33,6 +33,13 @@ module JaneHQ
 
     private record Due, rule_id : Int64, alert : Alert
 
+    # One deliverable Slack action of an alert group. A group with several
+    # actions yields several of these; each is scheduled independently, and
+    # `id` is the *action* id (the key of its `alert_state` rows).
+    private record Rule, id : Int64, group_id : Int64, name : String,
+      services : Array(String), statuses : Array(String), events : Array(String),
+      alert_target : String, alert_count : String, alert_frequency_minutes : Int32
+
     def initialize(@storage : Storage, @stale_after : Int32,
                    @poster : Poster = ->(url : String, body : String) { Slack.post(url, body) },
                    @base_url : String? = nil, @batch_window : Int64 = 0_i64)
@@ -59,15 +66,15 @@ module JaneHQ
       rules = deliverable_rules
 
       # 1. Which rules see which alert. A host can sit in several alert groups.
-      seen = {} of {String, String} => {Alert, Array(AlertGroupRecord)}
+      seen = {} of {String, String} => {Alert, Array(Rule)}
       rules.each do |rule|
-        hosts = @storage.alert_group_targets(rule.id)
+        hosts = @storage.alert_group_targets(rule.group_id)
           .flat_map { |t| @storage.target_hostnames(t) }.uniq
         hosts.each do |host|
           agent = agents[host]?
           next if agent.nil?
           alerts_for(rule, agent, now).each do |alert|
-            entry = (seen[{alert.hostname, alert.check}] ||= {alert, [] of AlertGroupRecord})
+            entry = (seen[{alert.hostname, alert.check}] ||= {alert, [] of Rule})
             entry[1] << rule
           end
         end
@@ -117,27 +124,34 @@ module JaneHQ
       end
     end
 
-    # Enabled Slack rules with a usable webhook (bad ones are warned about once).
-    private def deliverable_rules : Array(AlertGroupRecord)
-      @storage.all_alert_groups.select do |rule|
-        next false unless rule.enabled && rule.alert_type == "slack"
-        url = rule.alert_target
-        next false if url.blank?
-        unless AlertRules.webhook_url?(url)
-          Log.warn { "alert group #{rule.name.inspect}: #{url.inspect} is not a valid webhook URL (needs https://...); skipping" } if @warned.add?({rule.id, url})
-          next false
+    # Enabled Slack actions with a usable webhook (bad ones are warned about once).
+    private def deliverable_rules : Array(Rule)
+      rules = [] of Rule
+      @storage.all_alert_groups.each do |g|
+        next unless g.enabled
+        @storage.alert_group_action_rows(g.id).each do |row|
+          a = row.action
+          next unless a.alert_type == "slack"
+          url = a.alert_target
+          next if url.blank?
+          unless AlertRules.webhook_url?(url)
+            Log.warn { "alert group #{g.name.inspect}: #{url.inspect} is not a valid webhook URL (needs https://...); skipping" } if @warned.add?({row.id, url})
+            next
+          end
+          rules << Rule.new(row.id, g.id, g.name, g.services, g.statuses, g.events,
+            url, a.alert_count, a.alert_frequency_minutes)
         end
-        true
       end
+      rules
     end
 
     # Seconds between repeats; "once" never repeats.
-    private def repeat_seconds(rule : AlertGroupRecord) : Int64
+    private def repeat_seconds(rule : Rule) : Int64
       rule.alert_count == "recurring" ? rule.alert_frequency_minutes.to_i64 * 60 : Int64::MAX
     end
 
     # Per {webhook, alert}, the most recent send by any rule using that webhook.
-    private def latest_sent_states(rules : Array(AlertGroupRecord))
+    private def latest_sent_states(rules : Array(Rule))
       url_of = rules.to_h { |r| {r.id, r.alert_target} }
       latest = {} of {String, {String, String}} => Storage::AlertStateRow
       @storage.all_alert_states.each do |row|
@@ -153,7 +167,7 @@ module JaneHQ
     # the first recovery would let a flapping check (e.g. CPU I/O wait hovering
     # at its limit) start a "new" alert every minute and ignore the rule's
     # frequency. A recurring rule keeps its memory for at least its own interval.
-    private def prune_states(rules : Array(AlertGroupRecord), seen, now : Int64)
+    private def prune_states(rules : Array(Rule), seen, now : Int64)
       by_id = rules.to_h { |r| {r.id, r} }
       @storage.all_alert_states.each do |row|
         rule = by_id[row.rule_id]? || next
@@ -215,7 +229,7 @@ module JaneHQ
 
     # The alerts a rule currently sees on one host. A stale host yields only
     # the offline alert (its stored checks are out of date).
-    private def alerts_for(rule : AlertGroupRecord, agent : AgentRecord, now : Int64) : Array(Alert)
+    private def alerts_for(rule : Rule, agent : AgentRecord, now : Int64) : Array(Alert)
       # Slack alerts are only about problems: Failed, or Changed (a check
       # newly failing). A rule limited to Succeeded never matches.
       return [] of Alert unless rule.statuses.empty? || rule.statuses.includes?("failed") || rule.statuses.includes?("changed")

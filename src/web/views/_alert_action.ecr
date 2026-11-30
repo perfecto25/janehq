@@ -1,0 +1,50 @@
+<%# One THEN clause of the alert group form; expects `action` and `number` (1-based). %>
+<%# Also rendered blank inside a template, which public/alerts.js clones for "+ Add action". %>
+<% action_type = action.type %>
+<div class="action-card" data-action>
+  <div class="action-head">
+    <span class="action-title">Action <span class="action-number"><%= number %></span></span>
+    <button type="button" class="btn btn-small btn-danger action-remove">Remove</button>
+  </div>
+
+  <div class="rule-row">
+    <label class="field">
+      <span>Alert Type</span>
+      <select name="action_type" class="action-type">
+        <% JaneHQ::AlertRules::ALERT_TYPES.each do |type| %>
+          <option value="<%= type.value %>"
+                  data-target-label="<%= HTML.escape(type.target_label) %>"
+                  data-placeholder="<%= HTML.escape(type.placeholder) %>"
+                  <%= type.value == action_type.value ? "selected" : "" %>><%= type.label %></option>
+        <% end %>
+      </select>
+    </label>
+
+    <label class="field grow">
+      <span class="action-target-label"><%= HTML.escape(action_type.target_label) %></span>
+      <input type="text" name="action_target" class="action-target"
+             value="<%= HTML.escape(action.alert_target) %>"
+             placeholder="<%= HTML.escape(action_type.placeholder) %>" required>
+    </label>
+  </div>
+
+  <div class="rule-row">
+    <label class="field">
+      <span># of Alerts</span>
+      <select name="action_count" class="action-count">
+        <% JaneHQ::AlertRules::ALERT_COUNTS.each do |count| %>
+          <option value="<%= count.value %>" <%= count.value == action.alert_count ? "selected" : "" %>><%= count.label %></option>
+        <% end %>
+      </select>
+    </label>
+
+    <label class="field action-frequency">
+      <span>Time Frequency</span>
+      <select name="action_frequency_minutes">
+        <% JaneHQ::AlertRules::ALERT_FREQUENCIES.each do |freq| %>
+          <option value="<%= freq.value %>" <%= freq.value == action.alert_frequency_minutes.to_s ? "selected" : "" %>><%= freq.label %></option>
+        <% end %>
+      </select>
+    </label>
+  </div>
+</div>
