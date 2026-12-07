@@ -121,6 +121,15 @@ Newer agents also send `metrics.top_procs` (`by_memory` / `by_cpu` / `by_disk_io
 `{pid,name,cpu_pct,rss_bytes,io_read_bps?,io_write_bps?}`); the latest snapshot per host is kept as JSON in
 `agent_procs` and shown on the Metrics page ("Top processes"). History: `agent_procs_history` keeps one snapshot per 5 min (first of the bucket), thinned to one per hour after 7 days, deleted past `JANEHQ_METRICS_RETENTION`; the Metrics page's "Processes at (UTC)" time (default: live for today, else end of the chosen day) picks the snapshot via `Storage#top_procs_at`. Older agents simply omit it.
 
+Network interfaces (`src/net_storage.cr`, reopens `Storage`): newer agents send `metrics.interfaces`, raw
+kernel counters per interface. `net_last` keeps the previous report per {agent, iface} (rows for interfaces
+the agent stopped reporting are dropped); each report is diffed against it and the deltas plus the seconds
+they cover (`secs`) are summed into `net_1m`, rolled up to `net_1h` by `rollup_metrics!` (same retention as
+metrics). Rate = delta / secs, so it is exact at any tier; summing interfaces happens per interface first.
+No rate across a counter reset or a gap > `NET_MAX_GAP` (300 s). The Metrics page's Network section
+(Interfaces table + gauges, Packets, Errors, Drops) is ported from netdata-odash: server embeds `#net-data`
+JSON, `public/net.js` draws it with uPlot (vendored `public/uPlot.*`, v1.6.31), `?iface=` filters to one.
+
 Latest-state only (no history yet). `agents` table is upserted per report on `hostname`
 (`ON CONFLICT`), with a denormalized `alert_count` for sorting; `checks` are deleted +
 reinserted each report (current snapshot). Dashboard query:

@@ -825,3 +825,47 @@ section { margin-top: 2rem; }
 .proc-detail dt { color: var(--muted); }
 .proc-detail dd { margin: 0; min-width: 0; }
 .proc-cmd { font-family: ui-monospace, monospace; font-size: 0.85rem; word-break: break-all; white-space: pre-wrap; }
+
+/* Metrics: Network — cards ported from netdata-odash (index.html .card,
+   .stat-row, .gauge-card, .disk-table), drawn with uPlot by net.js. Colours
+   come from the theme; series colours are odash's, set in net.js. */
+.net-heading { font-size: 1.1rem; margin: 1.5rem 0 0.75rem; }
+.net-grid { display: flex; flex-wrap: wrap; gap: 20px; margin-bottom: 1rem; }
+.ocard { flex: 1 1 540px; min-width: 0; margin: 0; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 18px; }
+.ocard-wide { flex-basis: 100%; }
+.ocard-header { display: flex; align-items: baseline; gap: 10px; margin-bottom: 14px; }
+.ocard-title { font-size: 15px; font-weight: 600; }
+.ocard-sub { font-size: 12px; color: var(--muted); font-family: ui-monospace, monospace; }
+.ocard .stat-row { display: flex; gap: 16px; margin-bottom: 12px; flex-wrap: wrap; }
+.ocard .stat { background: var(--bg); border-radius: 6px; padding: 8px 14px; min-width: 85px; }
+.ocard .stat-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
+.ocard .stat-value { font-size: 20px; font-weight: 700; margin-top: 2px; }
+.ocard .stat-value small { font-size: 12px; font-weight: 400; color: var(--muted); }
+.ochart-wrap { width: 100%; overflow: hidden; }
+.ochart-wrap .uplot { font-family: inherit; color: var(--text); }
+.ochart-wrap .u-legend { font-size: 12px; color: var(--muted); }
+.ochart-tip {
+  position: fixed; display: none; z-index: 1000; pointer-events: none; white-space: nowrap;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px;
+  font-size: 12px; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+}
+.ochart-tip-time { color: var(--muted); margin-bottom: 5px; font-size: 11px; }
+.ochart-tip-row { display: flex; align-items: center; gap: 6px; margin-top: 3px; }
+.ochart-tip-key { display: inline-block; width: 8px; height: 8px; border-radius: 2px; flex-shrink: 0; }
+.ochart-tip-label { color: var(--muted); }
+.ochart-tip-val { font-weight: 600; padding-left: 10px; color: var(--text); }
+.ochart-tip-unit { color: var(--muted); font-size: 11px; margin-left: 2px; }
+.gauge-row { display: flex; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
+.gauge-card { display: flex; flex-direction: column; align-items: center; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px 4px; min-width: 110px; }
+.gauge-title { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; white-space: nowrap; }
+.gauge-canvas { width: 110px; height: 74px; display: block; }
+.gauge-val { font-size: 15px; font-weight: 700; line-height: 1; margin-top: 1px; }
+.gauge-val small { font-size: 10px; color: var(--muted); font-weight: 400; margin-left: 2px; }
+.net-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.net-table th { color: var(--muted); font-weight: 600; text-transform: uppercase; font-size: 10px; letter-spacing: 0.5px; padding: 6px 12px; text-align: right; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.net-table td { padding: 8px 12px; text-align: right; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.net-table th:nth-child(-n+3), .net-table td:nth-child(-n+3) { text-align: left; }
+.net-table td:first-child { color: var(--accent); font-weight: 600; font-family: ui-monospace, monospace; }
+.net-table tbody tr:last-child td { border-bottom: none; }
+.net-table tbody tr:hover td { background: rgba(var(--ink-rgb), 0.03); }
+.net-table td.muted[colspan] { text-align: left; }

@@ -843,3 +843,76 @@ describe "JaneHQ.reset_superuser" do
     st.user_count.should eq 1
   end
 end
+
+def net_payload(ifaces : Array({String, Int64, Int64})) : JaneHQ::Payload
+  json = JSON.parse(sample_report_json("web-01")).as_h
+  m = json["metrics"].as_h
+  # {name, rx_packets, rx_errors}; tx_packets = 2 * rx_packets
+  m["interfaces"] = JSON.parse("[" + ifaces.join(",") { |(n, p, e)|
+    %({"name":"#{n}","operstate":"up","mtu":1500,"rx_bytes":#{p * 100},"tx_bytes":0,"rx_packets":#{p},"tx_packets":#{p * 2},"rx_multicast":0,"rx_errors":#{e},"tx_errors":0,"rx_dropped":0,"tx_dropped":0})
+  } + "]")
+  json["metrics"] = JSON::Any.new(m)
+  JaneHQ::Processor.decode(wire_bytes(json.to_json))
+end
+
+describe "network interface metrics" do
+  it "turns counters into rates, sums interfaces, skips counter resets, and rolls up" do
+    storage = JaneHQ::Storage.new(":memory:")
+    base = 1_700_000_000_i64 - 1_700_000_000_i64 % 3600
+    storage.persist(net_payload([{"eth0", 1000_i64, 0_i64}, {"eth1", 0_i64, 0_i64}]), base)
+    id = storage.agent_by_hostname("web-01").not_nil!.id
+    storage.net_interfaces(id).map(&.name).should eq ["eth0", "eth1"]
+    storage.net_interfaces(id)[0].rates.should be_nil # first report: no baseline yet
+
+    storage.persist(net_payload([{"eth0", 2000_i64, 10_i64}, {"eth1", 500_i64, 0_i64}]), base + 10)
+    eth0 = storage.net_interfaces(id)[0]
+    eth0.rates.not_nil![2].should eq 100.0 # rx_packets/s
+    eth0.rates.not_nil![5].should eq 1.0   # rx_errors/s
+
+    # eth0 rebooted (counters went down): no rate; eth1 is gone from the report
+    storage.persist(net_payload([{"eth0", 5_i64, 0_i64}]), base + 20)
+    storage.net_interfaces(id).map(&.name).should eq ["eth0"]
+    storage.net_interfaces(id)[0].rates.should be_nil
+    storage.persist(net_payload([{"eth0", 605_i64, 0_i64}]), base + 30)
+
+    now = base + 3600
+    all = storage.net_series(id, base, base + 3599, now: now)
+    all.size.should eq 1
+    # eth0: (1000 + 600) packets over 20 s = 80/s; eth1: 500 over 10 s = 50/s
+    all[0].rates[2].should be_close(130.0, 1e-9)
+    all[0].rates[3].should be_close(260.0, 1e-9)
+    storage.net_series(id, base, base + 3599, "eth1", now: now)[0].rates[2].should be_close(50.0, 1e-9)
+
+    # A gap longer than NET_MAX_GAP gives no rate.
+    storage.persist(net_payload([{"eth0", 10_000_i64, 0_i64}]), base + 30 + 301)
+    storage.net_interfaces(id)[0].rates.should be_nil
+
+    # Hourly tier keeps the same rates once the minutes are gone.
+    later = base + 8 * 86_400
+    storage.rollup_metrics!(later, 360)
+    hourly = storage.net_series(id, base, base + 3599, now: later)
+    hourly.size.should eq 1
+    hourly[0].rates[2].should be_close(130.0, 1e-9)
+  end
+
+  it "tolerates agents that send no interfaces" do
+    storage = JaneHQ::Storage.new(":memory:")
+    storage.persist(JaneHQ::Processor.decode(wire_bytes(sample_report_json("web-01"))))
+    id = storage.agent_by_hostname("web-01").not_nil!.id
+    storage.net_interfaces(id).should be_empty
+    storage.net_series(id, 0_i64, Time.utc.to_unix).should be_empty
+  end
+end
+
+describe "network interface picker" do
+  it "lists interfaces with history in the range and the ones reported now" do
+    storage = JaneHQ::Storage.new(":memory:")
+    base = 1_700_000_000_i64 - 1_700_000_000_i64 % 3600
+    storage.persist(net_payload([{"veth1", 0_i64, 0_i64}, {"eth0", 0_i64, 0_i64}]), base)
+    storage.persist(net_payload([{"veth1", 9_i64, 0_i64}, {"eth0", 9_i64, 0_i64}]), base + 10)
+    storage.persist(net_payload([{"eth0", 18_i64, 0_i64}]), base + 20) # veth1 gone
+    id = storage.agent_by_hostname("web-01").not_nil!.id
+    storage.net_iface_names(id, base, base + 3599, base + 60).should eq ["eth0", "veth1"]
+    storage.net_iface_names(id, base + 3600, base + 7199, base + 3660).should eq ["eth0"]
+  end
+end
