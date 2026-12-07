@@ -69,6 +69,37 @@ module JaneHQ
     getter by_disk_io : Array(ProcInfo) = [] of ProcInfo
   end
 
+  # Raw kernel counters for one network interface (jane/src/utils/network.cr
+  # Network::Stats::Iface). They only ever grow; Storage derives rates from the
+  # difference between two reports.
+  struct NetIface
+    include JSON::Serializable
+
+    getter name : String
+    getter operstate : String = "unknown"
+    getter mtu : Int32 = 0
+    getter speed_mbps : Int32? = nil
+    getter rx_bytes : Int64 = 0
+    getter tx_bytes : Int64 = 0
+    getter rx_packets : Int64 = 0
+    getter tx_packets : Int64 = 0
+    getter rx_multicast : Int64 = 0
+    getter rx_errors : Int64 = 0
+    getter tx_errors : Int64 = 0
+    getter rx_dropped : Int64 = 0
+    getter tx_dropped : Int64 = 0
+
+    def initialize(@name, @operstate = "unknown", @mtu = 0, @speed_mbps = nil, @rx_bytes = 0_i64, @tx_bytes = 0_i64,
+                   @rx_packets = 0_i64, @tx_packets = 0_i64, @rx_multicast = 0_i64, @rx_errors = 0_i64,
+                   @tx_errors = 0_i64, @rx_dropped = 0_i64, @tx_dropped = 0_i64)
+    end
+
+    # Counters in the fixed column order used by the net_* tables.
+    def counters : StaticArray(Int64, 9)
+      StaticArray[rx_bytes, tx_bytes, rx_packets, tx_packets, rx_multicast, rx_errors, tx_errors, rx_dropped, tx_dropped]
+    end
+  end
+
   struct Metrics
     include JSON::Serializable
 
@@ -87,5 +118,7 @@ module JaneHQ
     getter jane_version : String
     # Newer agents only; nil from older ones.
     getter top_procs : TopProcs? = nil
+    # Newer agents only; nil from older ones.
+    getter interfaces : Array(NetIface)? = nil
   end
 end

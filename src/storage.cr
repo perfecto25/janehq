@@ -275,6 +275,7 @@ module JaneHQ
       @db = DB.open("sqlite3:#{db_path}?journal_mode=WAL&busy_timeout=5000")
       migrate!
       migrate_metrics!
+      migrate_net!
       migrate_procs!
       migrate_procs_history!
       migrate_prefs!
@@ -682,6 +683,7 @@ module JaneHQ
           SQL
         cnn.exec "DELETE FROM #{METRICS_1M} WHERE ts < ?", {now - MINUTE_RETENTION, hour, cutoff}.min
         cnn.exec "DELETE FROM #{METRICS_1H} WHERE ts < ?", cutoff
+        rollup_net(cnn, hour, {now - MINUTE_RETENTION, hour, cutoff}.min, cutoff)
         cnn.exec "DELETE FROM #{PROCS_HISTORY} WHERE ts < ?", cutoff
         fine_cut = now - MINUTE_RETENTION
         cnn.exec "DELETE FROM #{PROCS_HISTORY} WHERE ts < ? AND (agent_id, ts) NOT IN " \
@@ -734,6 +736,7 @@ module JaneHQ
 
         agent_id = cnn.scalar("SELECT id FROM agents WHERE hostname = ?", m.hostname).as(Int64)
         record_metrics(cnn, agent_id, m, now, Storage.swap_pct(payload.checks))
+        m.interfaces.try { |ifaces| record_net(cnn, agent_id, ifaces, now) }
         if tp = m.top_procs
           cnn.exec("INSERT INTO agent_procs (agent_id, updated_at, data) VALUES (?,?,?) " \
                    "ON CONFLICT(agent_id) DO UPDATE SET updated_at = excluded.updated_at, data = excluded.data",
@@ -1093,3 +1096,5 @@ module JaneHQ
     end
   end
 end
+
+require "./net_storage"

@@ -79,6 +79,30 @@ module JaneHQ
       bps ? "#{fmt_bytes(bps)}/s" : "–"
     end
 
+    # Network data for net.js, which draws the odash-style cards: the series
+    # (summed over interfaces unless one is picked) as column arrays with a
+    # null row wherever the host was silent, so uPlot breaks the line there.
+    def self.net_json(points : Array(NetPoint), gap : Int64, from : Int64, to : Int64) : String
+      times = [] of Int64
+      cols = Array.new(Storage::NET_COLS.size) { [] of Float64? }
+      prev = nil.as(Int64?)
+      points.each do |pt|
+        if prev && pt.ts - prev > gap
+          times << prev + 1
+          cols.each { |c| c << nil }
+        end
+        times << pt.ts
+        pt.rates.each_with_index { |v, i| cols[i] << v }
+        prev = pt.ts
+      end
+      {from: from, to: to, times: times, series: Storage::NET_COLS.zip(cols).to_h}.to_json
+    end
+
+    # Bytes/s as the interfaces table shows it (odash: Mb/s, 2 decimals).
+    def self.fmt_mbps(bps : Float64) : String
+      "%.2f" % (bps * 8 / 1_000_000)
+    end
+
     def self.define_metrics_routes
       get "/metrics" do |env|
         agents = storage.all_agents.sort_by(&.hostname.downcase)
@@ -107,6 +131,12 @@ module JaneHQ
                   storage.top_procs_at(agent.id, {procs_at_ts, now}.min)
                 end
         points = agent ? storage.metric_series(agent.id, from, to, now: now) : [] of MetricPoint
+        net_ifaces = agent ? storage.net_interfaces(agent.id) : [] of NetIfaceRecord
+        # `iface` picks one interface for the network charts; blank or unknown = all.
+        iface = env.params.query["iface"]?.try(&.strip).presence
+        iface_names = agent ? storage.net_iface_names(agent.id, from, to, now) : [] of String
+        iface = nil unless iface && iface_names.includes?(iface)
+        net_points = agent ? storage.net_series(agent.id, from, to, iface, now: now) : [] of NetPoint
         render "src/web/views/metrics.ecr", "src/web/views/layout.ecr"
       end
     end

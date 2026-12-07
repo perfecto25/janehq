@@ -29,8 +29,128 @@
       <% end %>
     </select>
   </label>
+  <% unless iface_names.empty? %>
+    <label>Interface
+      <select name="iface">
+        <option value=""<%= iface ? "" : " selected" %>>All interfaces</option>
+        <% iface_names.each do |n| %>
+          <option value="<%= HTML.escape(n) %>"<%= n == iface ? " selected" : "" %>><%= HTML.escape(n) %></option>
+        <% end %>
+      </select>
+    </label>
+  <% end %>
   <noscript><button type="submit" class="btn">Show</button></noscript>
 </form>
+
+<% if agent.nil? %>
+  <p class="muted">Choose a host to see its metrics.</p>
+<% elsif points.empty? %>
+  <p class="muted">No metrics recorded for <%= HTML.escape(agent.hostname) %> between
+    <%= Time.unix(from).to_utc.to_s("%Y-%m-%d %H:%M") %> and <%= Time.unix(to).to_utc.to_s("%Y-%m-%d %H:%M") %> UTC.
+    History starts when the server first received reports after metrics storage was added.</p>
+<% else %>
+  <% gap = {(to - from) // 200, 180_i64}.max %>
+  <% avg = ->(f : Proc(JaneHQ::MetricPoint, Float64)) { points.sum { |p| f.call(p) } / points.size } %>
+  <% load_max = {points.max_of { |p| {p.load1, p.load5, p.load15}.max }.ceil, 1.0}.max %>
+
+  <section class="chart-card">
+    <h2>CPU usage <span class="muted small">avg <%= avg.call(->(p : JaneHQ::MetricPoint) { p.cpu_avg }).round(1) %>% · peak <%= points.max_of(&.cpu_max).round(1) %>%</span></h2>
+    <%= JaneHQ::Web.metric_chart(points, from, to, [{"l-max", "Peak", ->(p : JaneHQ::MetricPoint) { p.cpu_max.as(Float64?) }}, {"l-avg", "Average", ->(p : JaneHQ::MetricPoint) { p.cpu_avg.as(Float64?) }}], 100.0, "%", gap) %>
+  </section>
+
+  <section class="chart-card">
+    <h2>Memory usage <span class="muted small">avg <%= avg.call(->(p : JaneHQ::MetricPoint) { p.mem_avg }).round(1) %>% · peak <%= points.max_of(&.mem_max).round(1) %>%</span></h2>
+    <%= JaneHQ::Web.metric_chart(points, from, to, [{"l-max", "Peak", ->(p : JaneHQ::MetricPoint) { p.mem_max.as(Float64?) }}, {"l-avg", "Average", ->(p : JaneHQ::MetricPoint) { p.mem_avg.as(Float64?) }}], 100.0, "%", gap) %>
+  </section>
+
+  <% swap_pts = points.select(&.swap_avg) %>
+  <% unless swap_pts.empty? %>
+    <section class="chart-card">
+      <h2>Swap usage <span class="muted small">avg <%= (swap_pts.sum { |p| p.swap_avg.not_nil! } / swap_pts.size).round(1) %>% · peak <%= swap_pts.max_of { |p| p.swap_max.not_nil! }.round(1) %>%</span></h2>
+      <%= JaneHQ::Web.metric_chart(points, from, to, [{"l-max", "Peak", ->(p : JaneHQ::MetricPoint) { p.swap_max }}, {"l-avg", "Average", ->(p : JaneHQ::MetricPoint) { p.swap_avg }}], 100.0, "%", gap) %>
+    </section>
+  <% end %>
+
+  <section class="chart-card">
+    <h2>Load average <span class="muted small"><span class="key k1"></span>1m <span class="key k5"></span>5m <span class="key k15"></span>15m</span></h2>
+    <%= JaneHQ::Web.metric_chart(points, from, to, [{"l-15", "15m", ->(p : JaneHQ::MetricPoint) { p.load15.as(Float64?) }}, {"l-5", "5m", ->(p : JaneHQ::MetricPoint) { p.load5.as(Float64?) }}, {"l-1", "1m", ->(p : JaneHQ::MetricPoint) { p.load1.as(Float64?) }}], load_max, "", gap) %>
+  </section>
+  <p class="muted small">CPU and memory: solid line is the average per interval, faint line the peak. <%= points.size %> data points.</p>
+<% end %>
+<% if agent && !(net_ifaces.empty? && net_points.empty?) %>
+  <%# Network: ported from netdata-odash (nettable, net_packets, net_errors, net_drops). %>
+  <h2 class="net-heading">Network</h2>
+  <div class="net-grid">
+    <section class="ocard ocard-wide">
+      <div class="ocard-header">
+        <span class="ocard-title">Network Interfaces</span>
+        <span class="ocard-sub">as last reported<% if t = net_ifaces.max_of?(&.updated_at) %> · <%= JaneHQ.ago(now - t) %> ago<% end %></span>
+      </div>
+      <% if net_ifaces.empty? %>
+        <p class="muted">No interfaces reported by <%= HTML.escape(agent.hostname) %> now.</p>
+      <% else %>
+        <% totals = Array.new(JaneHQ::Storage::NET_COLS.size, 0.0) %>
+        <% net_ifaces.each { |i| i.rates.try &.each_with_index { |v, k| totals[k] += v } } %>
+        <div class="gauge-row">
+          <% [{"Total Inbound", totals[0] * 8 / 1e6, "Mb/s", "#22c55e", "rx_bytes", 8 / 1e6},
+              {"Total Outbound", totals[1] * 8 / 1e6, "Mb/s", "#ef4444", "tx_bytes", 8 / 1e6},
+              {"Total Errors", totals[5] + totals[6], "errors/s", "#eab308", "errors", 1.0},
+              {"Total Drops", totals[7] + totals[8], "drops/s", "#a855f7", "drops", 1.0}].each do |(label, val, unit, color, key, scale)| %>
+            <div class="gauge-card" data-value="<%= val %>" data-key="<%= key %>" data-scale="<%= scale %>" data-color="<%= color %>" data-unit="<%= unit %>">
+              <div class="gauge-title"><%= label %></div>
+              <canvas class="gauge-canvas"></canvas>
+              <div class="gauge-val" style="color:<%= color %>">—</div>
+            </div>
+          <% end %>
+        </div>
+        <div class="table-scroll">
+          <table class="net-table">
+            <thead><tr>
+              <th>Interface</th><th>State</th><th>Speed</th>
+              <th>Recv Mb/s</th><th>Sent Mb/s</th>
+              <th>Recv K pps</th><th>Sent K pps</th><th>Mcast K pps</th>
+              <th>Errors/s</th><th>Drops/s</th>
+            </tr></thead>
+            <tbody>
+              <% net_ifaces.each do |i| %>
+                <tr>
+                  <td><%= HTML.escape(i.name) %></td>
+                  <td><span class="badge <%= i.operstate == "up" ? "badge-ok" : (i.operstate == "down" ? "badge-alert" : "badge-stale") %>"><%= HTML.escape(i.operstate) %></span></td>
+                  <td class="muted"><%= i.speed_mbps.try { |sp| sp >= 1000 ? "#{(sp / 1000.0).round(1).to_s.chomp(".0")} Gb/s" : "#{sp} Mb/s" } || "–" %></td>
+                  <% if r = i.rates %>
+                    <td><%= JaneHQ::Web.fmt_mbps(r[0]) %></td><td><%= JaneHQ::Web.fmt_mbps(r[1]) %></td>
+                    <td><%= "%.2f" % (r[2] / 1000) %></td><td><%= "%.2f" % (r[3] / 1000) %></td><td><%= "%.2f" % (r[4] / 1000) %></td>
+                    <td><%= "%.1f" % (r[5] + r[6]) %></td><td><%= "%.1f" % (r[7] + r[8]) %></td>
+                  <% else %>
+                    <td colspan="7" class="muted">waiting for a second report</td>
+                  <% end %>
+                </tr>
+              <% end %>
+            </tbody>
+          </table>
+        </div>
+      <% end %>
+    </section>
+
+    <% if net_points.empty? %>
+      <p class="muted ocard-wide">No network history for <%= iface ? HTML.escape(iface) : "this host" %> in this range.</p>
+    <% else %>
+      <% sub = iface ? "net_*.#{HTML.escape(iface)}" : "net_*.* · all interfaces" %>
+      <% [{"net_packets", "Network Packets"}, {"net_errors", "Interface Errors"}, {"net_drops", "Interface Drops"}].each do |(id, title)| %>
+        <section class="ocard" data-net-chart="<%= id %>">
+          <div class="ocard-header">
+            <span class="ocard-title"><%= title %></span>
+            <span class="ocard-sub"><%= sub.sub("net_*", id) %></span>
+          </div>
+          <div class="stat-row"></div>
+          <div class="ochart-wrap"></div>
+        </section>
+      <% end %>
+    <% end %>
+  </div>
+  <script type="application/json" id="net-data"><%= JaneHQ::Web.net_json(net_points, {(to - from) // 200, 180_i64}.max, from, to).gsub("</", "<\\/") %></script>
+<% end %>
+
 
 <% if agent %>
   <section class="chart-card">
@@ -62,6 +182,23 @@
     <% end %>
   </section>
 <% end %>
+
+
+<div id="proc-modal" hidden>
+  <div class="glance-card" role="dialog" aria-modal="true" aria-labelledby="proc-title">
+    <button type="button" class="glance-close" aria-label="Close">&times;</button>
+    <h2 id="proc-title"></h2>
+    <dl class="proc-detail" id="proc-body"></dl>
+  </div>
+</div>
+<script src="/metrics.js?v=<%= JaneHQ::ASSET_VERSION %>"></script>
+<% if agent && !(net_ifaces.empty? && net_points.empty?) %>
+  <link rel="stylesheet" href="/uPlot.min.css?v=<%= JaneHQ::ASSET_VERSION %>">
+  <script src="/uPlot.iife.min.js?v=<%= JaneHQ::ASSET_VERSION %>"></script>
+  <script src="/net.js?v=<%= JaneHQ::ASSET_VERSION %>"></script>
+<% end %>
+
+
 
 <% if agent && procs.nil? %>
   <section class="chart-card">
@@ -103,48 +240,4 @@
       <% end %>
     </div>
   </section>
-<% end %>
-
-<% if agent.nil? %>
-  <p class="muted">Choose a host to see its metrics.</p>
-<% elsif points.empty? %>
-  <p class="muted">No metrics recorded for <%= HTML.escape(agent.hostname) %> between
-    <%= Time.unix(from).to_utc.to_s("%Y-%m-%d %H:%M") %> and <%= Time.unix(to).to_utc.to_s("%Y-%m-%d %H:%M") %> UTC.
-    History starts when the server first received reports after metrics storage was added.</p>
-<% else %>
-  <% gap = {(to - from) // 200, 180_i64}.max %>
-  <% avg = ->(f : Proc(JaneHQ::MetricPoint, Float64)) { points.sum { |p| f.call(p) } / points.size } %>
-  <% load_max = {points.max_of { |p| {p.load1, p.load5, p.load15}.max }.ceil, 1.0}.max %>
-
-  <section class="chart-card">
-    <h2>CPU usage <span class="muted small">avg <%= avg.call(->(p : JaneHQ::MetricPoint) { p.cpu_avg }).round(1) %>% · peak <%= points.max_of(&.cpu_max).round(1) %>%</span></h2>
-    <%= JaneHQ::Web.metric_chart(points, from, to, [{"l-max", "Peak", ->(p : JaneHQ::MetricPoint) { p.cpu_max.as(Float64?) }}, {"l-avg", "Average", ->(p : JaneHQ::MetricPoint) { p.cpu_avg.as(Float64?) }}], 100.0, "%", gap) %>
-  </section>
-
-  <section class="chart-card">
-    <h2>Memory usage <span class="muted small">avg <%= avg.call(->(p : JaneHQ::MetricPoint) { p.mem_avg }).round(1) %>% · peak <%= points.max_of(&.mem_max).round(1) %>%</span></h2>
-    <%= JaneHQ::Web.metric_chart(points, from, to, [{"l-max", "Peak", ->(p : JaneHQ::MetricPoint) { p.mem_max.as(Float64?) }}, {"l-avg", "Average", ->(p : JaneHQ::MetricPoint) { p.mem_avg.as(Float64?) }}], 100.0, "%", gap) %>
-  </section>
-
-  <% swap_pts = points.select(&.swap_avg) %>
-  <% unless swap_pts.empty? %>
-    <section class="chart-card">
-      <h2>Swap usage <span class="muted small">avg <%= (swap_pts.sum { |p| p.swap_avg.not_nil! } / swap_pts.size).round(1) %>% · peak <%= swap_pts.max_of { |p| p.swap_max.not_nil! }.round(1) %>%</span></h2>
-      <%= JaneHQ::Web.metric_chart(points, from, to, [{"l-max", "Peak", ->(p : JaneHQ::MetricPoint) { p.swap_max }}, {"l-avg", "Average", ->(p : JaneHQ::MetricPoint) { p.swap_avg }}], 100.0, "%", gap) %>
-    </section>
-  <% end %>
-
-  <section class="chart-card">
-    <h2>Load average <span class="muted small"><span class="key k1"></span>1m <span class="key k5"></span>5m <span class="key k15"></span>15m</span></h2>
-    <%= JaneHQ::Web.metric_chart(points, from, to, [{"l-15", "15m", ->(p : JaneHQ::MetricPoint) { p.load15.as(Float64?) }}, {"l-5", "5m", ->(p : JaneHQ::MetricPoint) { p.load5.as(Float64?) }}, {"l-1", "1m", ->(p : JaneHQ::MetricPoint) { p.load1.as(Float64?) }}], load_max, "", gap) %>
-  </section>
-  <p class="muted small">CPU and memory: solid line is the average per interval, faint line the peak. <%= points.size %> data points.</p>
-<% end %>
-<div id="proc-modal" hidden>
-  <div class="glance-card" role="dialog" aria-modal="true" aria-labelledby="proc-title">
-    <button type="button" class="glance-close" aria-label="Close">&times;</button>
-    <h2 id="proc-title"></h2>
-    <dl class="proc-detail" id="proc-body"></dl>
-  </div>
-</div>
-<script src="/metrics.js?v=<%= JaneHQ::ASSET_VERSION %>"></script>
+<% end %> 
