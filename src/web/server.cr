@@ -63,6 +63,7 @@ module JaneHQ
 
       define_auth_routes
       define_dashboard_routes
+      define_host_routes
       define_group_routes
       define_alert_group_routes
       define_metrics_routes
@@ -75,6 +76,7 @@ end
 require "./google"
 require "./auth"
 require "./dashboard"
+require "./hosts"
 require "./groups"
 require "./alert_groups"
 require "./metrics"

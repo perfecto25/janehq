@@ -19,7 +19,7 @@
       <details class="menu">
         <summary>Admin</summary>
         <ul class="menu-items">
-          <li><a href="/" class="<%= path == "/" || path.starts_with?("/agent/") ? "active" : "" %>">Hosts</a></li>
+          <li><a href="/hosts" class="<%= path.starts_with?("/hosts") ? "active" : "" %>">Hosts</a></li>
           <li><a href="/host-groups" class="<%= path == "/host-groups" ? "active" : "" %>">Host Groups</a></li>
           <% if JaneHQ::Web.superuser?(env) %>
             <li><a href="/users" class="<%= path.starts_with?("/users") ? "active" : "" %>">Users</a></li>

@@ -888,3 +888,7 @@ section { margin-top: 2rem; }
 .net-table tbody tr:last-child td { border-bottom: none; }
 .net-table tbody tr:hover td { background: rgba(var(--ink-rgb), 0.03); }
 .net-table td.muted[colspan] { text-align: left; }
+
+/* Admin > Hosts: ignored hosts are dimmed */
+.hosts .row-ignored td { opacity: 0.6; }
+.hosts .row-ignored td.row-actions { opacity: 1; }

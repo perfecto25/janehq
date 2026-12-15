@@ -42,11 +42,13 @@ module JaneHQ
     getter check_count : Int32
     getter first_seen : Int64
     getter last_seen : Int64
+    # Admin > Hosts "Ignore": no notifications or alerts for this host.
+    getter ignored : Bool
 
     def initialize(@id, @hostname, @os, @kernel, @uptime, @cpu_model, @cpu_cores,
                    @cpu_usage, @load_avg, @total_memory, @used_memory, @free_memory,
                    @memory_usage, @jane_version, @unmonitored, @alert_count,
-                   @check_count, @first_seen, @last_seen)
+                   @check_count, @first_seen, @last_seen, @ignored : Bool = false)
     end
 
     def self.from_rs(rs : DB::ResultSet) : AgentRecord
@@ -55,7 +57,7 @@ module JaneHQ
         rs.read(String), rs.read(String), rs.read(Int32), rs.read(String),
         rs.read(String), rs.read(String), rs.read(String), rs.read(String),
         rs.read(String), rs.read(String), rs.read(String), rs.read(Int32),
-        rs.read(Int32), rs.read(Int64), rs.read(Int64),
+        rs.read(Int32), rs.read(Int64), rs.read(Int64), rs.read(Int64) != 0,
       )
     end
 
@@ -195,7 +197,7 @@ module JaneHQ
     AGENT_COLUMNS = <<-SQL
       id, hostname, os, kernel, uptime, cpu_model, cpu_cores, cpu_usage, load_avg,
       total_memory, used_memory, free_memory, memory_usage, jane_version,
-      unmonitored, alert_count, check_count, first_seen, last_seen
+      unmonitored, alert_count, check_count, first_seen, last_seen, ignored
       SQL
 
     UPSERT_AGENT_SQL = <<-SQL
@@ -259,10 +261,17 @@ module JaneHQ
     getter db : DB::Database
 
     def initialize(db_path : String)
-      @db = DB.open("sqlite3:#{db_path}?journal_mode=WAL&busy_timeout=5000")
+      # WAL + synchronous=NORMAL: commits no longer fsync each time (only at
+      # checkpoints), which is safe against app crashes and only risks the last
+      # few transactions on power loss — fine for latest-state + metrics data.
+      # cache_size is negative = KiB (20 MiB per connection); the checkpoint
+      # threshold is explicit (pages) so WAL growth is predictable.
+      @db = DB.open("sqlite3:#{db_path}?journal_mode=WAL&synchronous=NORMAL&busy_timeout=5000" \
+                    "&cache_size=-20000&wal_autocheckpoint=1000")
       migrate!
       migrate_metrics!
       migrate_net!
+      migrate_hosts!
       migrate_procs!
       migrate_procs_history!
       migrate_prefs!
@@ -742,38 +751,106 @@ module JaneHQ
     end
 
     # Store one agent report: upsert the agent row (refreshing metrics and the
-    # denormalized alert_count) and replace its checks with this snapshot.
+    # denormalized alert_count) and sync its checks with this snapshot.
     def persist(payload : Payload, now : Int64 = Time.utc.to_unix)
-      m = payload.metrics
-      alert_count = payload.alert_count
-      check_count = payload.checks.size
+      write_reports([{payload, now}])
+    end
 
+    # Store several reports in ONE transaction, so the write lock and the commit
+    # are paid once per batch instead of once per report. If the batch fails
+    # (e.g. one malformed report) it is rolled back and each report is retried
+    # alone; reports that still fail are passed to the block, the rest are kept.
+    def persist_batch(reports : Array({Payload, Int64}), &on_failure : Payload, Exception ->)
+      return if reports.empty?
+      write_reports(reports)
+    rescue
+      reports.each do |report|
+        write_reports([report])
+      rescue ex
+        on_failure.call(report[0], ex)
+      end
+    end
+
+    private def write_reports(reports : Array({Payload, Int64}))
       @db.transaction do |tx|
         cnn = tx.connection
-        cnn.exec(UPSERT_AGENT_SQL,
-          m.hostname, m.os, m.kernel, m.uptime, m.cpu_model, m.cpu_cores,
-          m.cpu_usage, m.load_avg, m.total_memory, m.used_memory, m.free_memory,
-          m.memory_usage, m.jane_version, payload.unmonitored.to_json,
-          alert_count, check_count, now, now)
+        reports.each { |(payload, now)| write_report(cnn, payload, now) }
+      end
+    end
 
-        agent_id = cnn.scalar("SELECT id FROM agents WHERE hostname = ?", m.hostname).as(Int64)
-        record_metrics(cnn, agent_id, m, now, Storage.swap_pct(payload.checks))
-        m.interfaces.try { |ifaces| record_net(cnn, agent_id, ifaces, now) }
-        if tp = m.top_procs
-          cnn.exec("INSERT INTO agent_procs (agent_id, updated_at, data) VALUES (?,?,?) " \
-                   "ON CONFLICT(agent_id) DO UPDATE SET updated_at = excluded.updated_at, data = excluded.data",
-            agent_id, now, tp.to_json)
-          cnn.exec("INSERT OR IGNORE INTO #{PROCS_HISTORY} (agent_id, ts, data) VALUES (?,?,?)",
-            agent_id, now - now % PROCS_BUCKET, tp.to_json)
-        end
+    private def write_report(cnn, payload : Payload, now : Int64)
+      m = payload.metrics
+      cnn.exec(UPSERT_AGENT_SQL,
+        m.hostname, m.os, m.kernel, m.uptime, m.cpu_model, m.cpu_cores,
+        m.cpu_usage, m.load_avg, m.total_memory, m.used_memory, m.free_memory,
+        m.memory_usage, m.jane_version, payload.unmonitored.to_json,
+        payload.alert_count, payload.checks.size, now, now)
 
+      agent_id = cnn.scalar("SELECT id FROM agents WHERE hostname = ?", m.hostname).as(Int64)
+      record_metrics(cnn, agent_id, m, now, Storage.swap_pct(payload.checks))
+      m.interfaces.try { |ifaces| record_net(cnn, agent_id, ifaces, now) }
+      if tp = m.top_procs
+        json = tp.to_json
+        cnn.exec("INSERT INTO agent_procs (agent_id, updated_at, data) VALUES (?,?,?) " \
+                 "ON CONFLICT(agent_id) DO UPDATE SET updated_at = excluded.updated_at, data = excluded.data",
+          agent_id, now, json)
+        cnn.exec("INSERT OR IGNORE INTO #{PROCS_HISTORY} (agent_id, ts, data) VALUES (?,?,?)",
+          agent_id, now - now % PROCS_BUCKET, json)
+      end
+
+      sync_checks(cnn, agent_id, payload.checks)
+    end
+
+    # Bring the agent's stored checks in line with `checks`, writing only what
+    # changed. Agents resend every check each heartbeat and most are identical,
+    # so a full delete + reinsert rewrote rows (and the index) for nothing. Keys
+    # on check name; if a report repeats a name it falls back to replace-all.
+    private def sync_checks(cnn, agent_id : Int64, checks : Array(Check))
+      if checks.map(&.name).uniq.size != checks.size
         cnn.exec "DELETE FROM checks WHERE agent_id = ?", agent_id
-        payload.checks.each do |c|
-          cnn.exec(INSERT_CHECK_SQL,
-            agent_id, c.name, c.status, c.current, c.threshold, c.message,
-            c.tags.to_json, c.description)
+        checks.each { |c| insert_check(cnn, agent_id, c) }
+        return
+      end
+
+      existing = {} of String => {Int64, String, String, String, String, String, String?}
+      stale_ids = [] of Int64 # stored rows sharing a name (from an older duplicate-name report)
+      cnn.query("SELECT id, name, status, current, threshold, message, tags, description " \
+                "FROM checks WHERE agent_id = ?", agent_id) do |rs|
+        rs.each do
+          id = rs.read(Int64)
+          name = rs.read(String)
+          row = {id, rs.read(String), rs.read(String), rs.read(String),
+                 rs.read(String), rs.read(String), rs.read(String?)}
+          if old = existing[name]?
+            stale_ids << old[0]
+          end
+          existing[name] = row
         end
       end
+
+      checks.each do |c|
+        tags = c.tags.to_json
+        if row = existing.delete(c.name)
+          id, status, current, threshold, message, old_tags, description = row
+          next if status == c.status && current == c.current && threshold == c.threshold &&
+                  message == c.message && old_tags == tags && description == c.description
+          cnn.exec("UPDATE checks SET status = ?, current = ?, threshold = ?, message = ?, tags = ?, " \
+                   "description = ? WHERE id = ?",
+            c.status, c.current, c.threshold, c.message, tags, c.description, id)
+        else
+          insert_check(cnn, agent_id, c)
+        end
+      end
+
+      # Whatever is left was not in this report: the check no longer exists.
+      existing.each_value { |row| stale_ids << row[0] }
+      stale_ids.each { |id| cnn.exec "DELETE FROM checks WHERE id = ?", id }
+    end
+
+    private def insert_check(cnn, agent_id : Int64, c : Check)
+      cnn.exec(INSERT_CHECK_SQL,
+        agent_id, c.name, c.status, c.current, c.threshold, c.message,
+        c.tags.to_json, c.description)
     end
 
     # All agents, most-alerting first, then most-recently-seen. This ordering
@@ -1271,3 +1348,4 @@ module JaneHQ
 end
 
 require "./net_storage"
+require "./host_storage"

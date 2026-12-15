@@ -18,7 +18,8 @@ JANEHQ_UI_PORT=8080 ./bin/janehq   # first start prints a generated `superjane` 
 
 Two listeners in one process:
 - **Web console** on `JANEHQ_UI_PORT` (default `80`) — login + dashboard.
-- **Ingest** on `JANEHQ_INGEST_PORT` (default `25900`) — msgpack reports from agents.
+- **Ingest (TCP)** on `JANEHQ_TCP_INGEST_PORT` (default `25900`) — msgpack reports from agents.
+- **Ingest (UDP)** on `JANEHQ_UDP_INGEST_PORT` (default `25901`) — same payload, one report per datagram (max ~64 KB).
 
 > Port 80 needs privilege: `sudo setcap 'cap_net_bind_service=+ep' ./bin/janehq`, or set
 > `JANEHQ_UI_PORT=8080` for local dev.
@@ -26,7 +27,7 @@ Two listeners in one process:
 ### Env config (`src/config.cr`)
 `JANEHQ_ADMIN_PASSWORD` + `JANEHQ_ADMIN_USER` (default `admin`) — both optional, only used to seed the first superuser when the `users` table is empty,
 `RESET_SUPERUSER` (`true`; also `JANEHQ_RESET_SUPERUSER`) — lost-password recovery: on startup, `superjane` is created or reset (superuser role, enabled, new generated temp password printed to stdout). Unset it afterwards or it resets on every start,
-`JANEHQ_UI_PORT` (80), `JANEHQ_INGEST_PORT` (25900), `JANEHQ_DEBUG_LEVEL` (`info` default | `debug`: also logs every web request with params — secrets redacted — and each ingested report as pretty JSON; replaces `LOG_LEVEL`), `JANEHQ_DB_PATH` (`./janehq.db`),
+`JANEHQ_UI_PORT` (80), `JANEHQ_TCP_INGEST_PORT` (25900), `JANEHQ_UDP_INGEST_PORT` (25901), `JANEHQ_DEBUG_LEVEL` (`info` default | `debug`: also logs every web request with params — secrets redacted — and each ingested report as pretty JSON; replaces `LOG_LEVEL`), `JANEHQ_DB_PATH` (`./janehq.db`),
 `JANEHQ_SESSION_SECRET` (random if unset), `JANEHQ_STALE_AFTER` (30s), `JANEHQ_METRICS_RETENTION` (days of metric history kept, default 360; older `metrics_1m`/`metrics_1h` rows are deleted by the 5-minute rollup loop), `JANEHQ_BASE_URL` (optional; public console URL, enables host links in Slack alerts and is the base of the Google OAuth redirect URI),
 `JANEHQ_GOOGLE_CLIENT_ID` + `JANEHQ_GOOGLE_CLIENT_SECRET` + `JANEHQ_GOOGLE_DOMAIN` (all three required to enable "Sign in with Google"; empty/unset domain = Google sign-in off, with a startup warning).
 
@@ -41,7 +42,7 @@ port = 25900
 
 ## Tests / checks
 ```bash
-crystal spec                 # 55 examples (wire decode, persist, ordering, staleness,
+crystal spec                 # 64 examples (wire decode, persist, ordering, staleness,
                              # host groups, alert groups, check-name -> event mapping)
 crystal tool format --check
 ```
@@ -61,10 +62,14 @@ src/models/alert_rules.cr  AlertTarget + AlertRules: the Service/State/Event/Ale
                            vocabularies an alert group is built from
 src/storage.cr             Storage (SQLite/WAL): migrations, persist, queries + row structs
 src/ingest/tcp_server.cr   IngestServer — raw TCP :25900, fiber per connection
+src/ingest/udp_server.cr   UdpIngestServer — UDP :25901, one report per datagram
 src/ingest/processor.cr    Processor.decode/process — bytes -> Payload -> persist
+src/ingest/writer.cr       IngestWriter — bounded queue + one fiber committing reports in batches (<=100/txn)
 src/web/server.cr          Web.configure: session, auth guard, wires routes
 src/web/auth.cr            GET/POST /login, POST /logout (constant-time cred compare)
 src/web/dashboard.cr       GET / , GET /partials/agents + /partials/glance/:hostname, GET /agent/:hostname
+src/web/hosts.cr           Admin > Hosts (GET /hosts table; POST /hosts/:hostname/ignore|delete)
+src/host_storage.cr        Storage#set_host_ignored / delete_host (reopens Storage; `agents.ignored` migration)
 src/web/groups.cr          host group CRUD (list, new, create, edit, update, delete)
 src/web/alert_groups.cr    alert group CRUD + AlertGroupForm (parse/validate the rule form)
 src/web/admin.cr           /alerts -> /alert-groups
@@ -116,6 +121,11 @@ So the receiver: read to EOF → `String.from_msgpack(bytes)` → `Payload.from_
 (see `Processor.decode`). `hostname` (in `metrics`) is the only agent identifier — there is
 no auth/handshake. Agents heartbeat every ~10s sending all checks + metrics.
 
+Transports: TCP (`IngestServer`, :25900) is as above. UDP (`UdpIngestServer`, :25901) carries the
+same msgpack bytes with **one datagram = one report** (no EOF to wait for; max 65,535 bytes, larger
+reports can't arrive intact). Both feed `Processor.process`. The agent does not yet implement UDP
+(`set transport udp` in `jane.conf` is ignored with a warning), so today only TCP is used in practice.
+
 ### Storage model
 Newer agents also send `metrics.top_procs` (`by_memory` / `by_cpu` / `by_disk_io`, each a list of
 `{pid,name,cpu_pct,rss_bytes,io_read_bps?,io_write_bps?}`); the latest snapshot per host is kept as JSON in
@@ -130,9 +140,14 @@ No rate across a counter reset or a gap > `NET_MAX_GAP` (300 s). The Metrics pag
 (Interfaces table + gauges, Packets, Errors, Drops) is ported from netdata-odash: server embeds `#net-data`
 JSON, `public/net.js` draws it with uPlot (vendored `public/uPlot.*`, v1.6.31), `?iface=` filters to one.
 
+Write path: TCP/UDP handlers decode and hand reports to `IngestWriter`, which commits them in
+batched transactions (`Storage#persist_batch`; a failing batch is retried per report). SQLite opens
+with WAL, `synchronous=NORMAL`, `cache_size=-20000`, `wal_autocheckpoint=1000`. `checks` are synced by
+name (`sync_checks`: update changed rows, insert new, delete vanished; replace-all if a report repeats a name).
+
 Latest-state only (no history yet). `agents` table is upserted per report on `hostname`
-(`ON CONFLICT`), with a denormalized `alert_count` for sorting; `checks` are deleted +
-reinserted each report (current snapshot). Dashboard query:
+(`ON CONFLICT`), with a denormalized `alert_count` for sorting; `checks` are synced
+each report (current snapshot). Dashboard query:
 `ORDER BY alert_count DESC, last_seen DESC`. An agent is "stale/offline" when
 `now - last_seen > JANEHQ_STALE_AFTER`.
 
@@ -162,6 +177,13 @@ alerting row acks that host's *currently failing* checks (or `Host offline`) —
 every rule; when an ack lapses it drops it and wipes `alert_state` so a still-failing check
 notifies again; an ack whose check stayed clear for `RECOVERY_GRACE` is dropped. Alerts that
 start after the ack are not covered. Routes: `POST /agents/:hostname/ack|unack`.
+
+**Admin > Hosts** (`/hosts`): table of status / hostname / kernel / Jane version with Ignore
+(toggles `agents.ignored`; the notifier skips ignored hosts entirely, the dashboard shows an "ignored"
+badge but still counts their alerts) and Delete (browser confirm, then `Storage#delete_host` removes the
+agent row, checks, metrics/net/procs history, acks, alert state, group membership and alert-rule host
+targets by hand — foreign keys are not enforced). A still-running agent re-registers on its next report.
+Both need `staff`.
 
 `host_groups` + `host_group_members` hold user-defined groups. Membership is keyed by
 **hostname** (the agent's only wire identifier), so a host can be grouped before it ever
