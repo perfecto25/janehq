@@ -1,6 +1,6 @@
 <% if agents.empty? %>
   <% if group.default %>
-    <p class="muted">No agents have reported yet. Point a Jane agent's <code>[hq]</code> at this server on port <%= config.ingest_port %>.</p>
+    <p class="muted">No agents have reported yet. Point a Jane agent's <code>[hq]</code> at this server on port <%= config.tcp_ingest_port %>.</p>
   <% else %>
     <p class="muted">No reporting hosts in <%= HTML.escape(group.name) %> yet.
       <a href="/host-groups/<%= group.id %>/edit">Edit the group</a> to add some.</p>
@@ -34,6 +34,7 @@
             <% else %>
               <span class="badge badge-ok">ok</span>
             <% end %>
+            <% if a.ignored %><span class="badge badge-idle">ignored</span><% end %>
           </td>
           <td><a href="/agent/<%= HTML.escape(a.hostname) %>"><%= HTML.escape(a.hostname) %></a>
             <span class="muted small host-os"><%= HTML.escape(a.os) %></span>

@@ -1,0 +1,51 @@
+<div class="page-head">
+  <h1>Hosts</h1>
+  <p class="subtitle">Every host that has reported. Ignoring a host turns off all notifications and alerts for it; deleting removes it and its history.</p>
+</div>
+
+<% can_write = JaneHQ::Web.can_write?(env) %>
+<% if agents.empty? %>
+  <p class="muted">No agents have reported yet. Point a Jane agent's <code>[hq]</code> at this server on port <%= config.tcp_ingest_port %>.</p>
+<% else %>
+  <div class="table-scroll">
+  <table class="hosts">
+    <thead>
+      <tr><th>Status</th><th>Hostname</th><th>Kernel</th><th>Jane version</th><th></th></tr>
+    </thead>
+    <tbody>
+      <% agents.each do |a| %>
+        <% stale = a.stale?(stale_after, now) %>
+        <tr class="<%= a.ignored ? "row-ignored" : "" %>">
+          <td>
+            <% if stale %>
+              <span class="badge badge-stale">offline</span>
+            <% elsif a.alert_count > 0 %>
+              <span class="badge badge-alert">alert</span>
+            <% else %>
+              <span class="badge badge-ok">ok</span>
+            <% end %>
+            <% if a.ignored %><span class="badge badge-idle">ignored</span><% end %>
+          </td>
+          <td><a href="/agent/<%= HTML.escape(a.hostname) %>"><%= HTML.escape(a.hostname) %></a></td>
+          <td><%= HTML.escape(a.kernel) %></td>
+          <td><%= HTML.escape(a.jane_version) %></td>
+          <td class="row-actions">
+            <% if can_write %>
+              <div class="actions">
+                <form method="post" action="/hosts/<%= HTML.escape(a.hostname) %>/ignore">
+                  <input type="hidden" name="ignored" value="<%= a.ignored ? 0 : 1 %>">
+                  <button type="submit" class="btn btn-small"><%= a.ignored ? "Unignore" : "Ignore" %></button>
+                </form>
+                <form method="post" action="/hosts/<%= HTML.escape(a.hostname) %>/delete"
+                      onsubmit="return confirm('Are you sure you want to delete <%= HTML.escape(a.hostname) %>?')">
+                  <button type="submit" class="btn btn-small btn-danger">Delete</button>
+                </form>
+              </div>
+            <% end %>
+          </td>
+        </tr>
+      <% end %>
+    </tbody>
+  </table>
+  </div>
+<% end %>

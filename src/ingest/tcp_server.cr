@@ -10,7 +10,7 @@ module JaneHQ
   class IngestServer
     Log = ::Log.for("ingest")
 
-    def initialize(@storage : Storage, @host : String = "0.0.0.0", @port : Int32 = 25900)
+    def initialize(@storage : Storage | IngestWriter, @host : String = "0.0.0.0", @port : Int32 = 25900)
     end
 
     def listen

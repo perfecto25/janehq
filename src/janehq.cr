@@ -4,13 +4,14 @@ require "./bootstrap"
 require "./storage"
 require "./ago"
 require "./ingest/tcp_server"
+require "./ingest/udp_server"
 require "./alerts/notifier"
 require "./web/server"
 
 # JaneHQ — admin console + alerting server for the Jane monitoring agent.
 #
 # Runs two listeners in one process:
-#   * the msgpack ingest server (default :25900) for agent reports, and
+#   * the msgpack ingest servers (TCP default :25900, UDP default :25901) for agent reports, and
 #   * the Kemal web console (default :80) with an admin login + dashboard.
 module JaneHQ
   {% begin %}
@@ -56,8 +57,11 @@ module JaneHQ
       Log.for("janehq").warn { "Google sign-in is DISABLED: JANEHQ_GOOGLE_CLIENT_ID, JANEHQ_GOOGLE_CLIENT_SECRET and JANEHQ_GOOGLE_DOMAIN must all be set" }
     end
 
-    ingest = IngestServer.new(storage, port: config.ingest_port)
+    writer = IngestWriter.new(storage)
+    ingest = IngestServer.new(writer, port: config.tcp_ingest_port)
     spawn ingest.listen
+    udp_ingest = UdpIngestServer.new(writer, port: config.udp_ingest_port)
+    spawn udp_ingest.listen
 
     notifier = Notifier.new(storage, config.stale_after, base_url: config.base_url, batch_window: Notifier::BATCH_WINDOW)
     spawn notifier.run

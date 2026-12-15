@@ -999,3 +999,136 @@ describe "alert actions with the notifier" do
     end
   end
 end
+
+describe "ingest ports" do
+  it "defaults to TCP 25900 and UDP 25901" do
+    ENV.delete("JANEHQ_TCP_INGEST_PORT")
+    ENV.delete("JANEHQ_UDP_INGEST_PORT")
+    c = JaneHQ::Config.from_env
+    c.tcp_ingest_port.should eq 25900
+    c.udp_ingest_port.should eq 25901
+  end
+
+  it "ingests a report sent as a UDP datagram" do
+    storage = JaneHQ::Storage.new(":memory:")
+    port = 25_000 + Random.rand(1000)
+    server = JaneHQ::UdpIngestServer.new(storage, "127.0.0.1", port)
+    spawn server.listen
+    Fiber.yield
+
+    sock = UDPSocket.new
+    sock.send(wire_bytes(sample_report_json("udp-host")), Socket::IPAddress.new("127.0.0.1", port))
+    50.times do
+      break if storage.agent_by_hostname("udp-host")
+      sleep 20.milliseconds
+    end
+    storage.agent_by_hostname("udp-host").should_not be_nil
+  end
+end
+
+describe "Admin > Hosts" do
+  url = "https://hooks.slack.com/services/T/B/X"
+
+  it "keeps the ignore flag across later reports" do
+    with_storage do |storage|
+      storage.persist(alert_report("web-01"))
+      storage.set_host_ignored("web-01", true)
+      storage.persist(alert_report("web-01"))
+      storage.agent_by_hostname("web-01").not_nil!.ignored.should be_true
+      storage.set_host_ignored("web-01", false)
+      storage.agent_by_hostname("web-01").not_nil!.ignored.should be_false
+    end
+  end
+
+  it "sends no notifications for an ignored host" do
+    with_storage do |storage|
+      storage.persist(alert_report("web-01"))
+      storage.persist(alert_report("db-01"))
+      make_slack_rule(storage, [JaneHQ::AlertTarget.host("web-01"), JaneHQ::AlertTarget.host("db-01")], url)
+      storage.set_host_ignored("web-01", true)
+
+      bodies = [] of String
+      JaneHQ::Notifier.new(storage, 30, ->(_u : String, b : String) { bodies << b; true }).tick(Time.utc.to_unix)
+      bodies.size.should eq 1
+      bodies[0].should contain "db-01"
+      bodies[0].should_not contain "web-01"
+    end
+  end
+
+  it "deletes a host and its stored data, leaving other hosts alone" do
+    with_storage do |storage|
+      storage.persist(alert_report("web-01"))
+      storage.persist(alert_report("db-01"))
+      id = storage.agent_by_hostname("web-01").not_nil!.id
+      storage.create_group("prod", ["web-01", "db-01"])
+      storage.ack_alerts("web-01", ["Filesystem root"], Time.utc.to_unix + 3600, Time.utc.to_unix)
+
+      storage.delete_host("web-01")
+
+      storage.agent_by_hostname("web-01").should be_nil
+      storage.agent_by_hostname("db-01").should_not be_nil
+      storage.checks_for(id).should be_empty
+      storage.all_acks.should be_empty
+      storage.all_groups.find { |g| g.name == "prod" }.not_nil!.member_count.should eq 1
+    end
+  end
+end
+
+def report_with_checks(host : String, checks : Array(String)) : JaneHQ::Payload
+  json = JSON.parse(sample_report_json(host)).as_h
+  json["checks"] = JSON::Any.new(checks.map { |c| JSON.parse(c) })
+  JaneHQ::Payload.from_json(json.to_json)
+end
+
+def chk(name : String, status = "ok", current = "1%") : String
+  %({"name":"#{name}","status":"#{status}","current":"#{current}","threshold":"9%","message":"m","tags":[],"description":null})
+end
+
+describe "check syncing" do
+  it "updates changed checks, adds new ones and drops vanished ones" do
+    with_storage do |storage|
+      storage.persist(report_with_checks("h", [chk("A"), chk("B"), chk("C")]))
+      id = storage.agent_by_hostname("h").not_nil!.id
+      ids = storage.db.query_all("SELECT name, id FROM checks WHERE agent_id = ?", id, as: {String, Int64}).to_h
+
+      storage.persist(report_with_checks("h", [chk("A"), chk("B", "alert", "99%"), chk("D")]))
+
+      rows = storage.checks_for(id)
+      rows.map(&.name).should eq ["B", "A", "D"] # alert first, then by name
+      rows.find { |r| r.name == "B" }.not_nil!.current.should eq "99%"
+      now_ids = storage.db.query_all("SELECT name, id FROM checks WHERE agent_id = ?", id, as: {String, Int64}).to_h
+      now_ids["A"].should eq ids["A"] # untouched rows keep their id
+      now_ids["B"].should eq ids["B"] # updated in place
+      now_ids.has_key?("C").should be_false
+    end
+  end
+
+  it "falls back to replace-all when a report repeats a check name" do
+    with_storage do |storage|
+      storage.persist(report_with_checks("h", [chk("A"), chk("A", "alert")]))
+      id = storage.agent_by_hostname("h").not_nil!.id
+      storage.checks_for(id).size.should eq 2
+      storage.persist(report_with_checks("h", [chk("A")]))
+      storage.checks_for(id).size.should eq 1
+    end
+  end
+end
+
+describe "batched ingest" do
+  it "persists many reports in one transaction" do
+    with_storage do |storage|
+      reports = (1..5).map { |i| {report_with_checks("h#{i}", [chk("A")]), Time.utc.to_unix} }
+      storage.persist_batch(reports) { |_, ex| raise ex }
+      storage.all_agents.size.should eq 5
+    end
+  end
+
+  it "IngestWriter drains its queue on close" do
+    with_storage do |storage|
+      writer = JaneHQ::IngestWriter.new(storage)
+      50.times { |i| writer.persist(report_with_checks("w#{i}", [chk("A")])) }
+      writer.close
+      storage.all_agents.size.should eq 50
+    end
+  end
+end

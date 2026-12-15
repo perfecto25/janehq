@@ -15,7 +15,10 @@ module JaneHQ
     # JANEHQ_DEBUG_LEVEL: `info` (default) or `debug`. Debug also logs every web
     # request (secrets redacted) and each ingested report as pretty JSON.
     getter debug_level : String
-    getter ingest_port : Int32
+    # JANEHQ_TCP_INGEST_PORT (default 25900) / JANEHQ_UDP_INGEST_PORT (default 25901):
+    # where agents send reports, one listener per transport.
+    getter tcp_ingest_port : Int32
+    getter udp_ingest_port : Int32
     getter db_path : String
     getter session_secret : String
     # An agent is considered stale/offline if we haven't heard from it in
@@ -35,12 +38,13 @@ module JaneHQ
     getter google_client_secret : String?
     getter google_domain : String?
 
-    def initialize(@admin_user, @admin_password : String?, @web_port, @ingest_port,
+    def initialize(@admin_user, @admin_password : String?, @web_port, @tcp_ingest_port,
                    @db_path, @session_secret, @stale_after, @base_url : String? = nil,
                    @google_client_id : String? = nil, @google_client_secret : String? = nil,
                    @google_domain : String? = nil,
                    @reset_superuser : Bool = false, @debug_level : String = "info",
-                   @metrics_retention_days : Int32 = DEFAULT_METRICS_RETENTION_DAYS)
+                   @metrics_retention_days : Int32 = DEFAULT_METRICS_RETENTION_DAYS,
+                   @udp_ingest_port : Int32 = 25901)
     end
 
     def google_enabled? : Bool
@@ -83,7 +87,8 @@ module JaneHQ
         admin_user: ENV["JANEHQ_ADMIN_USER"]? || "admin",
         admin_password: password,
         web_port: (ENV["JANEHQ_UI_PORT"]? || "8086").to_i,
-        ingest_port: (ENV["JANEHQ_INGEST_PORT"]? || "25900").to_i,
+        tcp_ingest_port: (ENV["JANEHQ_TCP_INGEST_PORT"]? || "25900").to_i,
+        udp_ingest_port: (ENV["JANEHQ_UDP_INGEST_PORT"]? || "25901").to_i,
         db_path: ENV["JANEHQ_DB_PATH"]? || "./janehq.db",
         session_secret: ENV["JANEHQ_SESSION_SECRET"]? || Random::Secure.hex(32),
         stale_after: (ENV["JANEHQ_STALE_AFTER"]? || "30").to_i,

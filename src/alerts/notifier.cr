@@ -72,7 +72,7 @@ module JaneHQ
           .flat_map { |t| @storage.target_hostnames(t) }.uniq
         hosts.each do |host|
           agent = agents[host]?
-          next if agent.nil?
+          next if agent.nil? || agent.ignored # Admin > Hosts "Ignore": no alerts for it
           alerts_for(rule, agent, now).each do |alert|
             entry = (seen[{alert.hostname, alert.check}] ||= {alert, [] of Rule})
             entry[1] << rule

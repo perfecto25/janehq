@@ -15,7 +15,9 @@ crystal build src/server.cr -o bin/janehq
 ## Usage
 
 
-by default, JaneHQ will start its UI/Console on port 8086 and its ingestion service on port 25900
+by default, JaneHQ will start its UI/Console on port 8086 and its ingestion services on TCP port 25900 and UDP port 25901.
+Agents send the same msgpack report over either transport; use TCP unless a report could exceed one UDP
+datagram (~64 KB), which UDP would silently drop. Open both ports in your firewall if you use both.
 
 To run JaneHQ on custom ports, start JaneHQ service with these shell variables
 
@@ -24,8 +26,9 @@ To run JaneHQ on custom ports, start JaneHQ service with these shell variables
 # JaneHQ UI/console
 JANEHQ_UI_PORT=8080
 
-# JaneHQ ingest port - where agents send their data to
-JANEHQ_INGEST_PORT=25900 
+# JaneHQ ingest ports - where agents send their data to
+JANEHQ_TCP_INGEST_PORT=25900
+JANEHQ_UDP_INGEST_PORT=25901
 
 # optional: days of metric history (CPU/memory/swap/load and top processes) to keep; older data is
 # deleted from the database. Default 360.
