@@ -30,8 +30,40 @@ module JaneHQ
   # not valid inside an HTML document.
   LOGO_SVG = {{ read_file("#{__DIR__}/../public/logo.svg") }}.sub(/\A.*?<svg/m, "<svg")
 
+  # `janehq migrate`          apply pending schema migrations and exit
+  # `janehq migrate status`   list applied/pending migrations (changes nothing)
+  # Normal startup also applies pending migrations, so this is for doing the
+  # upgrade ahead of a restart (or checking what a new build will change).
+  def self.migrate_command(config : Config, args : Array(String)) : Int32
+    if args.first? == "status"
+      unless File.exists?(config.db_path)
+        puts "no database at #{config.db_path} yet (it is created on first start)"
+        return 0
+      end
+      storage = Storage.new(config.db_path, migrate: false)
+      puts "database: #{config.db_path}"
+      storage.migration_status.each do |m|
+        applied = m.applied_at.try { |t| "applied #{Time.unix(t).to_s("%Y-%m-%d %H:%M:%S")} UTC" } || "PENDING"
+        puts "  v#{m.version}  #{m.name}  [#{applied}]"
+      end
+      storage.close
+      return 0
+    elsif args.first?
+      STDERR.puts "usage: janehq migrate [status]"
+      return 2
+    end
+    Log.setup(::Log::Severity::Info)
+    storage = Storage.new(config.db_path)
+    puts "database #{config.db_path} is at schema v#{storage.schema_version}"
+    storage.close
+    0
+  end
+
   def self.run
     config = Config.from_env
+    if ARGV.first? == "migrate"
+      exit migrate_command(config, ARGV[1..])
+    end
     # Debug applies to JaneHQ's own sources only: the db driver's debug log would
     # dump every query with its arguments (e.g. password hashes).
     Log.setup do |c|

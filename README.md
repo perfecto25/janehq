@@ -46,6 +46,7 @@ JANEHQ_GOOGLE_DOMAIN=example.com
 
 - [Sign in with Google (Workspace)](docs/google-oauth.md)
 - [Reset a lost superuser password](docs/reset-superuser.md)
+- [Database migrations & upgrades](docs/database-migrations.md)
 
 ## Development
     

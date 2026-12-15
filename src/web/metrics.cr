@@ -98,6 +98,54 @@ module JaneHQ
       {from: from, to: to, times: times, series: Storage::NET_COLS.zip(cols).to_h}.to_json
     end
 
+    # System metrics for sys.js: every counter's rate and every gauge's average
+    # as column arrays on one shared time axis (null where the host was silent, so
+    # uPlot breaks the line). Per-disk counters are also summed over disks
+    # (`disk.read_bytes`, ...); gauges are prefixed `g:` so they cannot clash with counters.
+    def self.sys_json(rates : Hash(String, Array({Int64, Float64})), gauges : Hash(String, Array(GaugePoint)),
+                      gap : Int64, from : Int64, to : Int64) : String
+      per_ts = {} of String => Hash(Int64, Float64)
+      rates.each do |name, pts|
+        key = name.starts_with?("disk.") ? "disk.#{name.split('.').last}" : nil
+        pts.each do |(ts, v)|
+          (per_ts[name] ||= {} of Int64 => Float64)[ts] = v
+          if key
+            h = (per_ts[key] ||= {} of Int64 => Float64)
+            h[ts] = (h[ts]? || 0.0) + v
+          end
+        end
+      end
+      gauges.each do |name, pts|
+        h = (per_ts["g:#{name}"] ||= {} of Int64 => Float64)
+        pts.each { |p| h[p.ts] = p.avg }
+      end
+      all_ts = per_ts.each_value.flat_map(&.keys).to_a.uniq!.sort!
+      times = [] of Int64
+      real = [] of Bool
+      prev = nil.as(Int64?)
+      all_ts.each do |ts|
+        if prev && ts - prev > gap
+          times << prev + 1
+          real << false
+        end
+        times << ts
+        real << true
+        prev = ts
+      end
+      series = {} of String => Array(Float64?)
+      per_ts.each do |name, h|
+        col = [] of Float64?
+        times.each_with_index { |t, k| col << (real[k] ? h[t]? : nil) }
+        series[name] = col
+      end
+      {from: from, to: to, times: times, series: series}.to_json
+    end
+
+    # Clock offset in µs as "123 µs" / "-4.2 ms".
+    def self.fmt_us(us : Float64) : String
+      us.abs >= 1000 ? "%.1f ms" % (us / 1000) : "%.0f µs" % us
+    end
+
     # Bytes/s as the interfaces table shows it (odash: Mb/s, 2 decimals).
     def self.fmt_mbps(bps : Float64) : String
       "%.2f" % (bps * 8 / 1_000_000)
@@ -137,6 +185,12 @@ module JaneHQ
         iface_names = agent ? storage.net_iface_names(agent.id, from, to, now) : [] of String
         iface = nil unless iface && iface_names.includes?(iface)
         net_points = agent ? storage.net_series(agent.id, from, to, iface, now: now) : [] of NetPoint
+        sys_gap = {(to - from) // 200, 180_i64}.max
+        sys_rates = agent ? storage.sys_series(agent.id, from, to, now: now) : {} of String => Array({Int64, Float64})
+        sys_gauges = agent ? storage.gauge_series(agent.id, from, to, now: now) : {} of String => Array(GaugePoint)
+        sys_now = agent ? storage.sys_latest(agent.id) : SysLatest.new({} of String => Float64, {} of String => Float64, 0_i64)
+        oom_total = agent ? storage.sys_total(agent.id, "vm.oom_kill", from, to, now) : 0_i64
+        has_sys = !(sys_rates.empty? && sys_gauges.empty? && sys_now.gauges.empty?)
         render "src/web/views/metrics.ecr", "src/web/views/layout.ecr"
       end
     end

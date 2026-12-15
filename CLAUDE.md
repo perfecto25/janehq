@@ -27,7 +27,7 @@ Two listeners in one process:
 ### Env config (`src/config.cr`)
 `JANEHQ_ADMIN_PASSWORD` + `JANEHQ_ADMIN_USER` (default `admin`) — both optional, only used to seed the first superuser when the `users` table is empty,
 `RESET_SUPERUSER` (`true`; also `JANEHQ_RESET_SUPERUSER`) — lost-password recovery: on startup, `superjane` is created or reset (superuser role, enabled, new generated temp password printed to stdout). Unset it afterwards or it resets on every start,
-`JANEHQ_UI_PORT` (80), `JANEHQ_TCP_INGEST_PORT` (25900), `JANEHQ_UDP_INGEST_PORT` (25901), `JANEHQ_DEBUG_LEVEL` (`info` default | `debug`: also logs every web request with params — secrets redacted — and each ingested report as pretty JSON; replaces `LOG_LEVEL`), `JANEHQ_DB_PATH` (`./janehq.db`),
+`JANEHQ_UI_PORT` (80), `JANEHQ_TCP_INGEST_PORT` (25900), `JANEHQ_UDP_INGEST_PORT` (25901), `JANEHQ_DEBUG_LEVEL` (`info` default | `debug`: also logs every web request with params — secrets redacted — and each ingested report as pretty JSON; replaces `LOG_LEVEL`), `JANEHQ_DB_PATH` (`./janehq.db`), `JANEHQ_MIGRATION_BACKUP` (`false` skips the pre-migration backup copy),
 `JANEHQ_SESSION_SECRET` (random if unset), `JANEHQ_STALE_AFTER` (30s), `JANEHQ_METRICS_RETENTION` (days of metric history kept, default 360; older `metrics_1m`/`metrics_1h` rows are deleted by the 5-minute rollup loop), `JANEHQ_BASE_URL` (optional; public console URL, enables host links in Slack alerts and is the base of the Google OAuth redirect URI),
 `JANEHQ_GOOGLE_CLIENT_ID` + `JANEHQ_GOOGLE_CLIENT_SECRET` + `JANEHQ_GOOGLE_DOMAIN` (all three required to enable "Sign in with Google"; empty/unset domain = Google sign-in off, with a startup warning).
 
@@ -42,7 +42,7 @@ port = 25900
 
 ## Tests / checks
 ```bash
-crystal spec                 # 64 examples (wire decode, persist, ordering, staleness,
+crystal spec                 # 69 examples (wire decode, persist, ordering, staleness,
                              # host groups, alert groups, check-name -> event mapping)
 crystal tool format --check
 ```
@@ -60,7 +60,9 @@ src/config.cr              Config.from_env
 src/models/payload.cr      Payload / Check / Metrics — mirrors the agent's structs
 src/models/alert_rules.cr  AlertTarget + AlertRules: the Service/State/Event/Alert-Type
                            vocabularies an alert group is built from
+src/migrations.cr          versioned schema migrations (Storage::MIGRATIONS, schema_migrations table, backup, `janehq migrate`)
 src/storage.cr             Storage (SQLite/WAL): migrations, persist, queries + row structs
+src/sys_storage.cr         system metric counters/gauges: ingest, rollup, series (reopens Storage)
 src/ingest/tcp_server.cr   IngestServer — raw TCP :25900, fiber per connection
 src/ingest/udp_server.cr   UdpIngestServer — UDP :25901, one report per datagram
 src/ingest/processor.cr    Processor.decode/process — bytes -> Payload -> persist
@@ -90,6 +92,17 @@ compile time (`read_file`, XML prolog stripped since that is invalid inside HTML
 `fill:currentColor` and follow `.brand`'s colour on the dark topbar while "HQ" keeps its
 `#ff2a2a`. Consequences: **editing logo.svg needs a rebuild** (`?v=ASSET_VERSION` cache
 busting does not apply to it), and size is set by `.brand svg { width }` in `app.css`.
+
+### Schema migrations (upgrade path for existing databases)
+`schema_migrations(version, name, applied_at)` records what ran; `Storage.new` applies every pending
+migration in order at startup, so an old database upgrades in place with its data. v1 is the baseline
+(the earlier idempotent CREATE/ALTER steps), so pre-versioning databases are adopted as v1. **To change the
+schema:** append `{N, "name"}` to `Storage::MIGRATIONS`, add a `when N` branch in `apply_migration`
+(`src/migrations.cr`; runs in one transaction with the version record), never edit a released migration,
+add a spec. Before migrating a DB that already has data, a `VACUUM INTO` copy is written to
+`<db>.pre-v<from>-<timestamp>.bak` (never deleted by JaneHQ; `JANEHQ_MIGRATION_BACKUP=false` skips it).
+A DB newer than the binary is refused. CLI: `janehq migrate` (apply and exit), `janehq migrate status`
+(read-only list of applied/pending). Operator docs: `docs/database-migrations.md`.
 
 ### Users & roles
 `users` table (bcrypt hashes, `temp_password` flag). On start with **no users**, `JaneHQ.bootstrap_users`
@@ -139,6 +152,16 @@ metrics). Rate = delta / secs, so it is exact at any tier; summing interfaces ha
 No rate across a counter reset or a gap > `NET_MAX_GAP` (300 s). The Metrics page's Network section
 (Interfaces table + gauges, Packets, Errors, Drops) is ported from netdata-odash: server embeds `#net-data`
 JSON, `public/net.js` draws it with uPlot (vendored `public/uPlot.*`, v1.6.31), `?iface=` filters to one.
+
+System metrics (`src/sys_storage.cr`, schema migration v2): newer agents send `metrics.system` = `{counters, gauges}`, two flat
+`name -> number` maps (`cpu.interrupts`, `vm.pgpgin`, `vm.oom_kill`, `disk.<dev>.read_bytes`, `tcp.retrans_segs`, `udp.*`, `icmp.*`;
+gauges `tcp.curr_estab`, `fd.open|max`, `clock.synced|offset_us|maxerror_us|stratum`, `temp.<chip>.<label>`). Keyed by name, so a new
+agent metric needs no schema change. Counters work like the net counters (`sys_last` baseline, deltas + `secs` in `sys_1m` -> `sys_1h`,
+per-counter reset detection, `SYS_MAX_GAP` 300 s); gauges keep `n`/`sum`/`max` per bucket in `gauge_1m` -> `gauge_1h`, latest in
+`gauge_last`. Read with `sys_series` / `gauge_series` / `sys_total` / `sys_latest`. The Metrics page's System section (summary tiles,
+Disks table, then cards for CPU, clock, paging, disk, TCP, UDP, ICMP, resources, temperatures) is drawn by `public/sys.js` from the
+embedded `#sys-data` JSON (`Web.sys_json`; per-disk counters are also summed into `disk.<field>`, gauges are prefixed `g:`); a card with
+no data is skipped. `public/chartkit.js` holds the uPlot helpers shared with `net.js`. To chart a new metric, add a line to `SECTIONS` in `sys.js`.
 
 Write path: TCP/UDP handlers decode and hand reports to `IngestWriter`, which commits them in
 batched transactions (`Storage#persist_batch`; a failing batch is retried per report). SQLite opens

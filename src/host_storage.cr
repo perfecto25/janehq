@@ -32,7 +32,8 @@ module JaneHQ
         id = cnn.query_one?("SELECT id FROM agents WHERE hostname = ?", hostname, as: Int64)
         next if id.nil?
 
-        {"checks", "agent_procs", PROCS_HISTORY, METRICS_1M, METRICS_1H, NET_1M, NET_1H, NET_LAST}.each do |t|
+        {"checks", "agent_procs", PROCS_HISTORY, METRICS_1M, METRICS_1H, NET_1M, NET_1H, NET_LAST,
+         SYS_1M, SYS_1H, SYS_LAST, GAUGE_1M, GAUGE_1H, GAUGE_LAST}.each do |t|
           cnn.exec "DELETE FROM #{t} WHERE agent_id = ?", id
         end
         {"alert_acks", "alert_state", "host_group_members"}.each do |t|
