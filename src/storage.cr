@@ -122,9 +122,10 @@ module JaneHQ
     end
   end
 
-  # A row from the `alert_groups` table: one rule — what to watch, which check
-  # results to care about, and how to deliver the alert. An empty `services`,
-  # `statuses` or `events` list means "any".
+  # A row from the `alert_groups` table: one rule — what to watch and which
+  # check results to care about. An empty `services`, `statuses` or `events`
+  # list means "any". How the alert is delivered lives in
+  # `alert_group_actions` (see Storage#alert_group_actions).
   struct AlertGroupRecord
     getter id : Int64
     getter name : String
@@ -132,21 +133,15 @@ module JaneHQ
     getter services : Array(String)
     getter statuses : Array(String)
     getter events : Array(String)
-    getter alert_type : String
-    getter alert_target : String
-    getter alert_count : String
-    getter alert_frequency_minutes : Int32
 
-    def initialize(@id, @name, @enabled, @services, @statuses, @events,
-                   @alert_type, @alert_target, @alert_count, @alert_frequency_minutes)
+    def initialize(@id, @name, @enabled, @services, @statuses, @events)
     end
 
     def self.from_rs(rs : DB::ResultSet) : AlertGroupRecord
       new(
         rs.read(Int64), rs.read(String), rs.read(Int64) == 1,
         parse_list(rs.read(String)), parse_list(rs.read(String)),
-        parse_list(rs.read(String)), rs.read(String), rs.read(String),
-        rs.read(String), rs.read(Int32),
+        parse_list(rs.read(String)),
       )
     end
 
@@ -168,18 +163,6 @@ module JaneHQ
     def event_summary : String
       AlertRules.event_labels(@events).join(", ").presence || "Any Event"
     end
-
-    def alert_type_label : String
-      AlertRules.alert_type?(@alert_type).try(&.label) || @alert_type
-    end
-
-    def alert_count_label : String
-      AlertRules.alert_count(@alert_count).label
-    end
-
-    def alert_frequency_label : String
-      AlertRules.alert_frequency_label(@alert_frequency_minutes)
-    end
   end
 
   # Persistence layer over SQLite. Holds latest-state per agent (history is a
@@ -194,10 +177,11 @@ module JaneHQ
       (SELECT COUNT(*) FROM host_group_members m WHERE m.group_id = g.id)
       SQL
 
-    ALERT_GROUP_COLUMNS = <<-SQL
-      id, name, enabled, services, statuses, events, alert_type, alert_target,
-      alert_count, alert_frequency_minutes
-      SQL
+    ALERT_GROUP_COLUMNS = "id, name, enabled, services, statuses, events"
+
+    # The per-action columns that lived on alert_groups before a rule could
+    # have several actions; migrate! moves them into alert_group_actions.
+    LEGACY_ACTION_COLUMNS = %w(alert_type alert_target alert_count alert_frequency_minutes)
 
     # The bound values are 'group' (the JOIN's kind test) then the rule id.
     ALERT_GROUP_TARGETS_SQL = <<-SQL
@@ -232,16 +216,13 @@ module JaneHQ
       SQL
 
     INSERT_ALERT_GROUP_SQL = <<-SQL
-      INSERT INTO alert_groups
-        (name, enabled, services, statuses, events, alert_type, alert_target,
-         alert_count, alert_frequency_minutes, created_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?)
+      INSERT INTO alert_groups (name, enabled, services, statuses, events, created_at)
+      VALUES (?,?,?,?,?,?)
       SQL
 
     UPDATE_ALERT_GROUP_SQL = <<-SQL
       UPDATE alert_groups SET
-        name = ?, enabled = ?, services = ?, statuses = ?, events = ?,
-        alert_type = ?, alert_target = ?, alert_count = ?, alert_frequency_minutes = ?
+        name = ?, enabled = ?, services = ?, statuses = ?, events = ?
       WHERE id = ?
       SQL
 
@@ -261,6 +242,12 @@ module JaneHQ
         l15_sum = l15_sum + excluded.l15_sum,
         swap_n = swap_n + excluded.swap_n, swap_sum = swap_sum + excluded.swap_sum,
         swap_max = MAX(swap_max, excluded.swap_max)
+      SQL
+
+    INSERT_ALERT_ACTION_SQL = <<-SQL
+      INSERT INTO alert_group_actions
+        (alert_group_id, position, alert_type, alert_target, alert_count, alert_frequency_minutes)
+      VALUES (?,?,?,?,?,?)
       SQL
 
     INSERT_CHECK_SQL = <<-SQL
@@ -360,29 +347,27 @@ module JaneHQ
           services                TEXT NOT NULL DEFAULT '[]',
           statuses                TEXT NOT NULL DEFAULT '[]',
           events                  TEXT NOT NULL DEFAULT '[]',
-          alert_type              TEXT NOT NULL DEFAULT 'email',
-          alert_target            TEXT NOT NULL DEFAULT '',
-          alert_count             TEXT NOT NULL DEFAULT 'once',
-          alert_frequency_minutes INTEGER NOT NULL DEFAULT 5,
           created_at              INTEGER NOT NULL
         )
         SQL
 
-      # alert_count/alert_frequency_minutes were added after the initial
-      # release — ALTER TABLE existing databases that predate them.
-      columns = [] of String
-      @db.query "PRAGMA table_info(alert_groups)" do |rs|
-        rs.each do
-          rs.read(Int64)             # cid
-          columns << rs.read(String) # name
-          rs.read(String)            # type
-          rs.read(Int64)             # notnull
-          rs.read(String?)           # dflt_value
-          rs.read(Int64)             # pk
-        end
-      end
-      @db.exec "ALTER TABLE alert_groups ADD COLUMN alert_count TEXT NOT NULL DEFAULT 'once'" unless columns.includes?("alert_count")
-      @db.exec "ALTER TABLE alert_groups ADD COLUMN alert_frequency_minutes INTEGER NOT NULL DEFAULT 5" unless columns.includes?("alert_frequency_minutes")
+      # A rule's THEN clauses, in form order. Each has its own delivery
+      # mechanism, destination and frequency.
+      @db.exec <<-SQL
+        CREATE TABLE IF NOT EXISTS alert_group_actions (
+          id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+          alert_group_id          INTEGER NOT NULL REFERENCES alert_groups(id) ON DELETE CASCADE,
+          position                INTEGER NOT NULL,
+          alert_type              TEXT NOT NULL,
+          alert_target            TEXT NOT NULL,
+          alert_count             TEXT NOT NULL DEFAULT 'once',
+          alert_frequency_minutes INTEGER NOT NULL DEFAULT 15
+        )
+        SQL
+
+      @db.exec "CREATE INDEX IF NOT EXISTS idx_alert_group_actions_group ON alert_group_actions(alert_group_id)"
+
+      migrate_legacy_actions!
 
       # What the rule watches: `kind` is 'host' (ref = hostname) or 'group'
       # (ref = host_groups.id as text). Two kinds in one table because the UI
@@ -719,6 +704,43 @@ module JaneHQ
       points
     end
 
+    # Databases from before a rule could have several actions keep its one
+    # action as columns on alert_groups (alert_count/alert_frequency_minutes
+    # possibly missing too, if older still). Copy each into
+    # alert_group_actions as position 0, then drop the columns. The action reuses
+    # the rule's id so existing `alert_state` rows (keyed by that id) stay valid.
+    private def migrate_legacy_actions!
+      columns = [] of String
+      @db.query "PRAGMA table_info(alert_groups)" do |rs|
+        rs.each do
+          rs.read(Int64)             # cid
+          columns << rs.read(String) # name
+          rs.read(String)            # type
+          rs.read(Int64)             # notnull
+          rs.read(String?)           # dflt_value
+          rs.read(Int64)             # pk
+        end
+      end
+      return unless columns.includes?("alert_type")
+
+      count = columns.includes?("alert_count") ? "alert_count" : "'#{AlertRules::DEFAULT_ALERT_COUNT}'"
+      frequency = columns.includes?("alert_frequency_minutes") ? "alert_frequency_minutes" : AlertRules::DEFAULT_ALERT_FREQUENCY_MINUTES.to_s
+
+      @db.transaction do |tx|
+        cnn = tx.connection
+        cnn.exec <<-SQL
+          INSERT INTO alert_group_actions
+            (id, alert_group_id, position, alert_type, alert_target, alert_count, alert_frequency_minutes)
+          SELECT id, id, 0, alert_type, alert_target, #{count}, #{frequency}
+          FROM alert_groups
+          WHERE alert_target != ''
+          SQL
+        LEGACY_ACTION_COLUMNS.each do |column|
+          cnn.exec "ALTER TABLE alert_groups DROP COLUMN #{column}" if columns.includes?(column)
+        end
+      end
+    end
+
     # Store one agent report: upsert the agent row (refreshing metrics and the
     # denormalized alert_count) and replace its checks with this snapshot.
     def persist(payload : Payload, now : Int64 = Time.utc.to_unix)
@@ -912,13 +934,140 @@ module JaneHQ
       targets
     end
 
+    # An action together with its row id (the key of its `alert_state` rows).
+    record ActionRow, id : Int64, action : AlertAction
+
+    def alert_group_action_rows(alert_group_id : Int64) : Array(ActionRow)
+      rows = [] of ActionRow
+      @db.query "SELECT id, alert_type, alert_target, alert_count, alert_frequency_minutes " \
+                "FROM alert_group_actions WHERE alert_group_id = ? ORDER BY position, id", alert_group_id do |rs|
+        rs.each do
+          rows << ActionRow.new(rs.read(Int64),
+            AlertAction.new(rs.read(String), rs.read(String), rs.read(String), rs.read(Int32)))
+        end
+      end
+      rows
+    end
+
+    # A rule's actions, in the order the form listed them.
+    def alert_group_actions(alert_group_id : Int64) : Array(AlertAction)
+      alert_group_action_rows(alert_group_id).map(&.action)
+    end
+
+    # Raises SQLite3::Exception on a duplicate name (UNIQUE on host_groups.name).
+    def create_group(name : String, hostnames : Array(String), now : Int64 = Time.utc.to_unix) : Int64
+      id = 0_i64
+      @db.transaction do |tx|
+        cnn = tx.connection
+        cnn.exec "INSERT INTO host_groups (name, is_default, created_at) VALUES (?, 0, ?)", name, now
+        id = cnn.scalar("SELECT id FROM host_groups WHERE name = ?", name).as(Int64)
+        replace_members(cnn, id, hostnames)
+      end
+      id
+    end
+
+    def update_group(id : Int64, name : String, hostnames : Array(String))
+      @db.transaction do |tx|
+        cnn = tx.connection
+        cnn.exec "UPDATE host_groups SET name = ? WHERE id = ? AND is_default = 0", name, id
+        replace_members(cnn, id, hostnames)
+      end
+    end
+
+    def delete_group(id : Int64)
+      @db.transaction do |tx|
+        cnn = tx.connection
+        # The default group is not deletable, and must keep its members and any
+        # alert group targets pointing at it.
+        next if cnn.scalar("SELECT COUNT(*) FROM host_groups WHERE id = ? AND is_default = 0", id).as(Int64).zero?
+
+        cnn.exec "DELETE FROM host_group_members WHERE group_id = ?", id
+        # Alert groups watching this host group lose that target (foreign keys
+        # are not enforced — no PRAGMA foreign_keys — so clean up by hand).
+        cnn.exec "DELETE FROM alert_group_targets WHERE kind = ? AND ref = ?",
+          AlertTarget::KIND_GROUP, id.to_s
+        cnn.exec "DELETE FROM host_groups WHERE id = ?", id
+      end
+    end
+
+    private def replace_members(cnn, group_id : Int64, hostnames : Array(String))
+      cnn.exec "DELETE FROM host_group_members WHERE group_id = ?", group_id
+      hostnames.uniq.each do |hostname|
+        next if hostname.blank?
+        cnn.exec "INSERT OR IGNORE INTO host_group_members (group_id, hostname) VALUES (?, ?)",
+          group_id, hostname
+      end
+    end
+
+    # Agents in one group, in the dashboard's severity order. The default
+    # group has no membership rows — it means "everything".
+    def agents_in_group(group : GroupRecord) : Array(AgentRecord)
+      return all_agents if group.default
+
+      agents = [] of AgentRecord
+      @db.query "SELECT #{AGENT_COLUMNS} FROM agents " \
+                "WHERE hostname IN (SELECT hostname FROM host_group_members WHERE group_id = ?) " \
+                "ORDER BY alert_count DESC, last_seen DESC", group.id do |rs|
+        rs.each { agents << AgentRecord.from_rs(rs) }
+      end
+      agents
+    end
+
+    # Only the alerting checks — what the dashboard's Glance popover shows.
+    def alert_checks_for(agent_id : Int64) : Array(CheckRecord)
+      checks = [] of CheckRecord
+      @db.query "SELECT name, status, current, threshold, message, tags, description " \
+                "FROM checks WHERE agent_id = ? AND status = 'alert' ORDER BY name", agent_id do |rs|
+        rs.each { checks << CheckRecord.from_rs(rs) }
+      end
+      checks
+    end
+
+    # --- Alert groups ------------------------------------------------------
+
+    def all_alert_groups : Array(AlertGroupRecord)
+      groups = [] of AlertGroupRecord
+      @db.query "SELECT #{ALERT_GROUP_COLUMNS} FROM alert_groups ORDER BY name" do |rs|
+        rs.each { groups << AlertGroupRecord.from_rs(rs) }
+      end
+      groups
+    end
+
+    def alert_group_by_id(id : Int64) : AlertGroupRecord?
+      @db.query "SELECT #{ALERT_GROUP_COLUMNS} FROM alert_groups WHERE id = ?", id do |rs|
+        return AlertGroupRecord.from_rs(rs) if rs.move_next
+      end
+      nil
+    end
+
+    # The hosts and host groups one rule watches, host groups first and each
+    # labelled with its current name.
+    def alert_group_targets(alert_group_id : Int64) : Array(AlertTarget)
+      targets = [] of AlertTarget
+      @db.query(ALERT_GROUP_TARGETS_SQL, AlertTarget::KIND_GROUP, alert_group_id) do |rs|
+        rs.each do
+          targets << AlertTarget.new(rs.read(String), rs.read(String), rs.read(String))
+        end
+      end
+      targets
+    end
+
+    # A rule's actions, in the order the form listed them.
+    def alert_group_actions(alert_group_id : Int64) : Array(AlertAction)
+      actions = [] of AlertAction
+      @db.query "SELECT alert_type, alert_target, alert_count, alert_frequency_minutes " \
+                "FROM alert_group_actions WHERE alert_group_id = ? ORDER BY position, id", alert_group_id do |rs|
+        rs.each do
+          actions << AlertAction.new(rs.read(String), rs.read(String), rs.read(String), rs.read(Int32))
+        end
+      end
+      actions
+    end
+
     # Raises SQLite3::Exception on a duplicate name (UNIQUE on alert_groups.name).
     def create_alert_group(name : String, targets : Array(AlertTarget),
                            services : Array(String), statuses : Array(String),
-                           events : Array(String), alert_type : String,
-                           alert_target : String,
-                           alert_count : String = AlertRules::DEFAULT_ALERT_COUNT,
-                           alert_frequency_minutes : Int32 = AlertRules::DEFAULT_ALERT_FREQUENCY_MINUTES,
+                           events : Array(String), actions : Array(AlertAction),
                            enabled : Bool = true,
                            now : Int64 = Time.utc.to_unix) : Int64
       id = 0_i64
@@ -926,27 +1075,25 @@ module JaneHQ
         cnn = tx.connection
         cnn.exec(INSERT_ALERT_GROUP_SQL,
           name, (enabled ? 1 : 0), services.to_json, statuses.to_json,
-          events.to_json, alert_type, alert_target, alert_count,
-          alert_frequency_minutes, now)
+          events.to_json, now)
         id = cnn.scalar("SELECT id FROM alert_groups WHERE name = ?", name).as(Int64)
         replace_targets(cnn, id, targets)
+        replace_actions(cnn, id, actions)
       end
       id
     end
 
     def update_alert_group(id : Int64, name : String, targets : Array(AlertTarget),
                            services : Array(String), statuses : Array(String),
-                           events : Array(String), alert_type : String,
-                           alert_target : String, enabled : Bool,
-                           alert_count : String = AlertRules::DEFAULT_ALERT_COUNT,
-                           alert_frequency_minutes : Int32 = AlertRules::DEFAULT_ALERT_FREQUENCY_MINUTES)
+                           events : Array(String), actions : Array(AlertAction),
+                           enabled : Bool)
       @db.transaction do |tx|
         cnn = tx.connection
         cnn.exec(UPDATE_ALERT_GROUP_SQL,
           name, (enabled ? 1 : 0), services.to_json, statuses.to_json,
-          events.to_json, alert_type, alert_target, alert_count,
-          alert_frequency_minutes, id)
+          events.to_json, id)
         replace_targets(cnn, id, targets)
+        replace_actions(cnn, id, actions)
       end
     end
 
@@ -958,7 +1105,8 @@ module JaneHQ
       @db.transaction do |tx|
         cnn = tx.connection
         cnn.exec "DELETE FROM alert_group_targets WHERE alert_group_id = ?", id
-        cnn.exec "DELETE FROM alert_state WHERE alert_group_id = ?", id
+        cnn.exec "DELETE FROM alert_state WHERE alert_group_id IN (SELECT id FROM alert_group_actions WHERE alert_group_id = ?)", id
+        cnn.exec "DELETE FROM alert_group_actions WHERE alert_group_id = ?", id
         cnn.exec "DELETE FROM alert_groups WHERE id = ?", id
       end
     end
@@ -1074,6 +1222,31 @@ module JaneHQ
         group.default ? all_agents.map(&.hostname) : group_hostnames(group.id)
       else
         [target.ref]
+      end
+    end
+
+    # Rewrite a rule's actions in form order. Existing rows are updated in
+    # place by position so their ids (which key `alert_state`) survive an edit;
+    # surplus rows are deleted along with their delivery state.
+    private def replace_actions(cnn, alert_group_id : Int64, actions : Array(AlertAction))
+      ids = [] of Int64
+      cnn.query "SELECT id FROM alert_group_actions WHERE alert_group_id = ? ORDER BY position, id", alert_group_id do |rs|
+        rs.each { ids << rs.read(Int64) }
+      end
+      actions.each_with_index do |action, position|
+        if id = ids[position]?
+          cnn.exec "UPDATE alert_group_actions SET position = ?, alert_type = ?, alert_target = ?, " \
+                   "alert_count = ?, alert_frequency_minutes = ? WHERE id = ?",
+            position, action.alert_type, action.alert_target, action.alert_count,
+            action.alert_frequency_minutes, id
+        else
+          cnn.exec(INSERT_ALERT_ACTION_SQL, alert_group_id, position, action.alert_type,
+            action.alert_target, action.alert_count, action.alert_frequency_minutes)
+        end
+      end
+      (ids[actions.size..]? || [] of Int64).each do |id|
+        cnn.exec "DELETE FROM alert_state WHERE alert_group_id = ?", id
+        cnn.exec "DELETE FROM alert_group_actions WHERE id = ?", id
       end
     end
 
