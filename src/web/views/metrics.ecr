@@ -152,6 +152,77 @@
 <% end %>
 
 
+<% if agent && !has_sys %>
+  <section class="chart-card">
+    <h2>System</h2>
+    <p class="muted">No system metrics (interrupts, clock, paging, disk, TCP/UDP/ICMP, file descriptors, OOM kills, temperatures) received from <%= HTML.escape(agent.hostname) %>
+      yet. The agent (Jane <%= HTML.escape(agent.jane_version) %>) has to be a build that reports them; rebuild or upgrade it and restart the daemon.</p>
+  </section>
+<% end %>
+<% if agent && has_sys %>
+  <%# System: interrupts, clock, paging, disk, TCP/UDP/ICMP, file descriptors, OOM kills, temperatures. %>
+  <h2 class="net-heading">System</h2>
+  <% g = sys_now.gauges %>
+  <div class="sys-summary">
+    <% if synced = g["clock.synced"]? %>
+      <div class="sys-tile">
+        <div class="stat-label">Clock</div>
+        <div class="stat-value"><span class="badge <%= synced >= 1 ? "badge-ok" : "badge-alert" %>"><%= synced >= 1 ? "synchronized" : "not synchronized" %></span></div>
+        <div class="muted small"><% if off = g["clock.offset_us"]? %>offset <%= JaneHQ::Web.fmt_us(off) %><% end %><% if st = g["clock.stratum"]? %> · stratum <%= st.to_i %><% end %></div>
+      </div>
+    <% end %>
+    <% if open = g["fd.open"]? %>
+      <div class="sys-tile">
+        <div class="stat-label">Open file descriptors</div>
+        <div class="stat-value"><%= open.to_i %><% if mx = g["fd.max"]? %><small> of <%= mx.to_i %> (<%= "%.1f" % (open / mx * 100) %>%)</small><% end %></div>
+      </div>
+    <% end %>
+    <% if conn = g["tcp.curr_estab"]? %>
+      <div class="sys-tile"><div class="stat-label">TCP connections</div><div class="stat-value"><%= conn.to_i %><small> established</small></div></div>
+    <% end %>
+    <% if sys_rates.has_key?("vm.oom_kill") || sys_now.rates.has_key?("vm.oom_kill") %>
+      <div class="sys-tile"><div class="stat-label">OOM kills in range</div>
+        <div class="stat-value" style="color:<%= oom_total > 0 ? "var(--alert, #ef4444)" : "inherit" %>"><%= oom_total %></div></div>
+    <% end %>
+    <% temps = g.select { |k, _| k.starts_with?("temp.") } %>
+    <% unless temps.empty? %>
+      <% hot = temps.max_by { |_, v| v } %>
+      <div class="sys-tile"><div class="stat-label">Hottest sensor</div>
+        <div class="stat-value"><%= "%.1f" % hot[1] %><small> °C</small></div>
+        <div class="muted small"><%= HTML.escape(hot[0].sub("temp.", "").sub(".", " · ")) %></div></div>
+    <% end %>
+  </div>
+
+  <% disks = sys_now.rates.keys.select(&.starts_with?("disk.")).map { |k| k.split('.')[1] }.uniq!.sort! %>
+  <% unless disks.empty? %>
+    <section class="ocard ocard-wide">
+      <div class="ocard-header"><span class="ocard-title">Disks</span><span class="ocard-sub">physical block devices, as last reported</span></div>
+      <div class="table-scroll">
+        <table class="net-table">
+          <thead><tr><th>Device</th><th>Read</th><th>Write</th><th>Reads/s</th><th>Writes/s</th><th>Busy</th></tr></thead>
+          <tbody>
+            <% disks.each do |d| %>
+              <% r = sys_now.rates %>
+              <tr>
+                <td><%= HTML.escape(d) %></td>
+                <td><%= JaneHQ::Web.fmt_rate(r["disk.#{d}.read_bytes"]?) %></td>
+                <td><%= JaneHQ::Web.fmt_rate(r["disk.#{d}.write_bytes"]?) %></td>
+                <td><%= r["disk.#{d}.reads"]?.try { |v| "%.1f" % v } || "–" %></td>
+                <td><%= r["disk.#{d}.writes"]?.try { |v| "%.1f" % v } || "–" %></td>
+                <td><%= r["disk.#{d}.io_ms"]?.try { |v| "%.0f%%" % (v / 10).clamp(0.0, 100.0) } || "–" %></td>
+              </tr>
+            <% end %>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  <% end %>
+
+  <div id="sys-root"></div>
+  <script type="application/json" id="sys-data"><%= JaneHQ::Web.sys_json(sys_rates, sys_gauges, sys_gap, from, to).gsub("</", "<\\/") %></script>
+<% end %>
+
+
 <% if agent %>
   <section class="chart-card">
     <h2>Filesystems <span class="muted small">current usage, as last reported</span></h2>
@@ -192,10 +263,14 @@
   </div>
 </div>
 <script src="/metrics.js?v=<%= JaneHQ::ASSET_VERSION %>"></script>
-<% if agent && !(net_ifaces.empty? && net_points.empty?) %>
+<script src="/toc.js?v=<%= JaneHQ::ASSET_VERSION %>"></script>
+<% has_net = agent && !(net_ifaces.empty? && net_points.empty?) %>
+<% if has_net || (agent && has_sys) %>
   <link rel="stylesheet" href="/uPlot.min.css?v=<%= JaneHQ::ASSET_VERSION %>">
   <script src="/uPlot.iife.min.js?v=<%= JaneHQ::ASSET_VERSION %>"></script>
-  <script src="/net.js?v=<%= JaneHQ::ASSET_VERSION %>"></script>
+  <script src="/chartkit.js?v=<%= JaneHQ::ASSET_VERSION %>"></script>
+  <% if has_net %><script src="/net.js?v=<%= JaneHQ::ASSET_VERSION %>"></script><% end %>
+  <% if has_sys %><script src="/sys.js?v=<%= JaneHQ::ASSET_VERSION %>"></script><% end %>
 <% end %>
 
 

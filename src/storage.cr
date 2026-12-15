@@ -260,22 +260,17 @@ module JaneHQ
 
     getter db : DB::Database
 
-    def initialize(db_path : String)
+    getter db_path : String
+
+    def initialize(@db_path : String, backup : Bool = ENV["JANEHQ_MIGRATION_BACKUP"]? != "false", migrate : Bool = true)
       # WAL + synchronous=NORMAL: commits no longer fsync each time (only at
       # checkpoints), which is safe against app crashes and only risks the last
       # few transactions on power loss — fine for latest-state + metrics data.
       # cache_size is negative = KiB (20 MiB per connection); the checkpoint
       # threshold is explicit (pages) so WAL growth is predictable.
-      @db = DB.open("sqlite3:#{db_path}?journal_mode=WAL&synchronous=NORMAL&busy_timeout=5000" \
+      @db = DB.open("sqlite3:#{@db_path}?journal_mode=WAL&synchronous=NORMAL&busy_timeout=5000" \
                     "&cache_size=-20000&wal_autocheckpoint=1000")
-      migrate!
-      migrate_metrics!
-      migrate_net!
-      migrate_hosts!
-      migrate_procs!
-      migrate_procs_history!
-      migrate_prefs!
-      migrate_users!
+      run_migrations!(backup) if migrate
     end
 
     def close
@@ -678,6 +673,7 @@ module JaneHQ
         cnn.exec "DELETE FROM #{METRICS_1M} WHERE ts < ?", {now - MINUTE_RETENTION, hour, cutoff}.min
         cnn.exec "DELETE FROM #{METRICS_1H} WHERE ts < ?", cutoff
         rollup_net(cnn, hour, {now - MINUTE_RETENTION, hour, cutoff}.min, cutoff)
+        rollup_sys(cnn, hour, {now - MINUTE_RETENTION, hour, cutoff}.min, cutoff)
         cnn.exec "DELETE FROM #{PROCS_HISTORY} WHERE ts < ?", cutoff
         fine_cut = now - MINUTE_RETENTION
         cnn.exec "DELETE FROM #{PROCS_HISTORY} WHERE ts < ? AND (agent_id, ts) NOT IN " \
@@ -789,6 +785,7 @@ module JaneHQ
       agent_id = cnn.scalar("SELECT id FROM agents WHERE hostname = ?", m.hostname).as(Int64)
       record_metrics(cnn, agent_id, m, now, Storage.swap_pct(payload.checks))
       m.interfaces.try { |ifaces| record_net(cnn, agent_id, ifaces, now) }
+      m.system.try { |sys| record_sys(cnn, agent_id, sys, now) }
       if tp = m.top_procs
         json = tp.to_json
         cnn.exec("INSERT INTO agent_procs (agent_id, updated_at, data) VALUES (?,?,?) " \
@@ -1347,5 +1344,7 @@ module JaneHQ
   end
 end
 
+require "./migrations"
 require "./net_storage"
+require "./sys_storage"
 require "./host_storage"

@@ -1132,3 +1132,138 @@ describe "batched ingest" do
     end
   end
 end
+
+def with_db_path(&)
+  path = File.tempname("janehq_mig", ".db")
+  begin
+    yield path
+  ensure
+    Dir.glob("#{path}*").each { |f| File.delete(f) }
+  end
+end
+
+describe "migrations" do
+  it "records the baseline on a fresh database and makes no backup" do
+    with_db_path do |path|
+      s = JaneHQ::Storage.new(path)
+      s.schema_version.should eq JaneHQ::Storage.latest_schema_version
+      s.migration_status.all?(&.applied_at).should be_true
+      s.close
+      Dir.glob("#{path}.pre-*").should be_empty
+    end
+  end
+
+  it "adopts a pre-versioning database in place, keeping its data, after a backup" do
+    with_db_path do |path|
+      s = JaneHQ::Storage.new(path)
+      s.persist(report_with_checks("keep-me", [chk("A")]))
+      s.db.exec "DROP TABLE schema_migrations" # what a database from before versioning looks like
+      s.close
+
+      s = JaneHQ::Storage.new(path)
+      s.schema_version.should eq JaneHQ::Storage.latest_schema_version
+      s.agent_by_hostname("keep-me").should_not be_nil
+      s.close
+      backups = Dir.glob("#{path}.pre-v0-*.bak")
+      backups.size.should eq 1
+      b = JaneHQ::Storage.new(backups.first, backup: false, migrate: false)
+      b.agent_by_hostname("keep-me").should_not be_nil
+      b.close
+    end
+  end
+
+  it "is a no-op when already up to date" do
+    with_db_path do |path|
+      JaneHQ::Storage.new(path).close
+      JaneHQ::Storage.new(path).close
+      Dir.glob("#{path}.pre-*").should be_empty
+    end
+  end
+
+  it "refuses a database newer than this binary" do
+    with_db_path do |path|
+      s = JaneHQ::Storage.new(path)
+      s.db.exec "INSERT INTO schema_migrations (version, name, applied_at) VALUES (9999, 'future', 0)"
+      s.close
+      expect_raises(Exception, /only knows up to/) { JaneHQ::Storage.new(path) }
+    end
+  end
+
+  it "can skip the backup" do
+    with_db_path do |path|
+      s = JaneHQ::Storage.new(path)
+      s.db.exec "DROP TABLE schema_migrations"
+      s.close
+      JaneHQ::Storage.new(path, backup: false).close
+      Dir.glob("#{path}.pre-*").should be_empty
+    end
+  end
+end
+
+def sys_payload(counters : Hash(String, Int64), gauges : Hash(String, Float64) = {} of String => Float64) : JaneHQ::Payload
+  doc = JSON.parse(%({"checks":[],"metrics":{"hostname":"sysbox","os":"x","kernel":"k","uptime":"1d","cpu_model":"c","cpu_cores":1,
+    "cpu_usage":"1%","load_avg":"0.1, 0.1, 0.1","total_memory":"1 GB","used_memory":"1 GB","free_memory":"1 GB","memory_usage":"1%",
+    "jane_version":"x","system":{"counters":#{counters.to_json},"gauges":#{gauges.to_json}}}}))
+  JaneHQ::Payload.from_json(doc.to_json)
+end
+
+describe "system metrics" do
+  it "turns counters into rates, keeps gauges, skips resets, rolls up and totals" do
+    storage = JaneHQ::Storage.new(":memory:")
+    base = 1_800_000_000_i64 - 1_800_000_000_i64 % 3600
+    storage.persist(sys_payload({"tcp.retrans_segs" => 100_i64, "disk.sda.reads" => 10_i64, "vm.oom_kill" => 0_i64},
+      {"temp.coretemp.Core 0" => 50.0, "fd.open" => 1000.0}), base)
+    id = storage.all_agents.find! { |a| a.hostname == "sysbox" }.id
+    storage.sys_latest(id).rates.should be_empty # first report: no baseline
+    storage.sys_latest(id).gauges["fd.open"].should eq 1000.0
+
+    storage.persist(sys_payload({"tcp.retrans_segs" => 150_i64, "disk.sda.reads" => 10_i64, "vm.oom_kill" => 1_i64},
+      {"temp.coretemp.Core 0" => 60.0, "fd.open" => 1200.0}), base + 10)
+    storage.sys_latest(id).rates["tcp.retrans_segs"].should be_close(5.0, 1e-9)
+    storage.sys_latest(id).gauges["temp.coretemp.Core 0"].should eq 60.0
+
+    # A counter that goes down (reboot) yields no rate that interval, only for that counter.
+    storage.persist(sys_payload({"tcp.retrans_segs" => 3_i64, "disk.sda.reads" => 40_i64, "vm.oom_kill" => 1_i64},
+      {"temp.coretemp.Core 0" => 70.0}), base + 20)
+    latest = storage.sys_latest(id)
+    latest.rates.has_key?("tcp.retrans_segs").should be_false
+    latest.rates["disk.sda.reads"].should be_close(3.0, 1e-9)
+    latest.gauges.has_key?("fd.open").should be_false # no longer reported
+
+    now = base + 3600 + 100
+    rates = storage.sys_series(id, base, base + 3599, now: now)
+    rates["tcp.retrans_segs"].should eq [{base, 5.0}]        # only the 10 s interval with a valid delta: 50 / 10
+    rates["disk.sda.reads"][0][1].should be_close(1.5, 1e-9) # 30 reads over the 20 s the counter was seen
+    g = storage.gauge_series(id, base, base + 3599, now: now)["temp.coretemp.Core 0"]
+    g[0].avg.should be_close(60.0, 1e-9) # (50 + 60 + 70) / 3
+    g[0].max.should eq 70.0
+    storage.sys_total(id, "vm.oom_kill", base, base + 3599, now).should eq 1
+
+    # After the hour closes, rollup keeps the same rate from the hourly tier.
+    storage.rollup_metrics!(base + 7200 + 5)
+    later = base + 7200 + 10
+    storage.sys_series(id, base, base + 3599, now: later + 8 * 86_400)["tcp.retrans_segs"][0][1].should be_close(5.0, 1e-9)
+    storage.gauge_series(id, base, base + 3599, now: later + 8 * 86_400)["temp.coretemp.Core 0"][0].max.should eq 70.0
+  end
+
+  it "tolerates agents that send no system block and deletes history with the host" do
+    storage = JaneHQ::Storage.new(":memory:")
+    storage.persist(net_payload([{"eth0", 1_i64, 0_i64}]), 1_800_000_000)
+    storage.persist(sys_payload({"cpu.interrupts" => 1_i64}), 1_800_000_000)
+    storage.persist(sys_payload({"cpu.interrupts" => 11_i64}), 1_800_000_010)
+    id = storage.all_agents.find! { |a| a.hostname == "sysbox" }.id
+    storage.sys_latest(id).rates["cpu.interrupts"].should eq 1.0
+    storage.delete_host("sysbox")
+    storage.sys_series(id, 0_i64, 2_000_000_000_i64).should be_empty
+    storage.sys_latest(id).gauges.should be_empty
+  end
+
+  it "upgrades a v1 database to the system tables" do
+    path = File.tempname("janehq-v1", ".db")
+    begin
+      JaneHQ::Storage.new(path).schema_version.should eq JaneHQ::Storage.latest_schema_version
+    ensure
+      File.delete?(path)
+    end
+  end
+end

@@ -100,6 +100,19 @@ module JaneHQ
     end
   end
 
+  # Kernel counters and gauges from the agent's `metrics.system` (jane/src/utils/sysstats.cr).
+  # Names are `<group>.<field>` (`tcp.retrans_segs`, `disk.sda.read_bytes`, `temp.coretemp.Core 0`).
+  # Counters only grow; Storage turns the difference between two reports into rates.
+  struct SystemStats
+    include JSON::Serializable
+
+    getter counters : Hash(String, Int64) = {} of String => Int64
+    getter gauges : Hash(String, Float64) = {} of String => Float64
+
+    def initialize(@counters = {} of String => Int64, @gauges = {} of String => Float64)
+    end
+  end
+
   struct Metrics
     include JSON::Serializable
 
@@ -120,5 +133,7 @@ module JaneHQ
     getter top_procs : TopProcs? = nil
     # Newer agents only; nil from older ones.
     getter interfaces : Array(NetIface)? = nil
+    # Newer agents only; nil from older ones.
+    getter system : SystemStats? = nil
   end
 end
