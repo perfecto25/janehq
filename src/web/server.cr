@@ -67,6 +67,7 @@ module JaneHQ
       define_group_routes
       define_alert_group_routes
       define_metrics_routes
+      define_dashboards_routes
       define_user_routes
       define_admin_routes
     end
@@ -80,5 +81,6 @@ require "./hosts"
 require "./groups"
 require "./alert_groups"
 require "./metrics"
+require "./dashboards"
 require "./users"
 require "./admin"

@@ -15,6 +15,7 @@
     <%# topbar's colour; aria-label names the link, as there is no link text. %>
     <a class="brand" href="/" aria-label="JaneHQ"><%= JaneHQ::LOGO_SVG %></a>
     <nav class="topnav">
+      <a href="/dashboards" class="nav-link<%= path.starts_with?("/dashboards") ? " active" : "" %>">Dashboards</a>
       <a href="/metrics" class="nav-link<%= path.starts_with?("/metrics") ? " active" : "" %>">Metrics</a>
       <details class="menu">
         <summary>Admin</summary>
