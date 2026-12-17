@@ -74,6 +74,8 @@ src/web/hosts.cr           Admin > Hosts (GET /hosts table; POST /hosts/:hostnam
 src/host_storage.cr        Storage#set_host_ignored / delete_host (reopens Storage; `agents.ignored` migration)
 src/web/groups.cr          host group CRUD (list, new, create, edit, update, delete)
 src/web/alert_groups.cr    alert group CRUD + AlertGroupForm (parse/validate the rule form)
+src/web/dashboards.cr     GET /dashboards: one resource (Disk/CPU/Memory/Network) across a host or host group
+src/fs_storage.cr          per-mount disk-usage history (gauges `df.<mount>`), fed by "Filesystem X" checks
 src/web/admin.cr           /alerts -> /alert-groups
 src/web/users.cr           Users admin (superuser only) + src/web/auth.cr has login, /account, role guard
 src/models/user.cr         Role constants, Passwords (bcrypt, generator 15-40 chars)
@@ -212,6 +214,12 @@ Both need `staff`.
 **hostname** (the agent's only wire identifier), so a host can be grouped before it ever
 reports. The seeded `All Hosts` group has `is_default = 1`, **no** membership rows — it
 means "everything" — and the storage layer's update/delete are no-ops against it.
+
+**Dashboards** (`/dashboards?resource=&host=&group=&mount=&range=`): fleet-wide counterpart of Metrics. A picked host wins
+over the host group (default `All Hosts`); disk draws one chart per mount per host (`Storage#fs_series`, percent-based
+checks only; history starts from when this was deployed), CPU/Memory/Network reuse `metric_series`/`net_series`. Charts are the
+server-rendered SVGs from `Web.metric_chart` (no JS beyond auto-submitting the pickers).
+**Saved dashboards** are per user (any role): "Save Dashboard" stores the current picks (resource/host/group/mount/range) as a query string under `user_prefs` key `saved_dashboards` (JSON name => query); the "Dashboard" dropdown loads one, Delete removes it (`POST /dashboards/save|delete`).
 
 ### Web notes
 - Kemal serves `./public` via StaticFileHandler, which runs *before* the `before_all` auth

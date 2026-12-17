@@ -1,0 +1,115 @@
+<div class="page-head">
+  <h1>Dashboards</h1>
+  <p class="subtitle">One resource across many hosts — pick a host group, or a single host. Times are UTC.</p>
+</div>
+
+<form class="metrics-form" method="get" action="/dashboards">
+  <label>Resource
+    <select name="resource">
+      <% DASH_RESOURCES.each do |(k, label)| %>
+        <option value="<%= k %>"<%= k == resource ? " selected" : "" %>><%= label %></option>
+      <% end %>
+    </select>
+  </label>
+  <label>Hosts
+    <select name="host">
+      <option value=""<%= agent ? "" : " selected" %>>All in host group</option>
+      <% agents.each do |a| %>
+        <option value="<%= HTML.escape(a.hostname) %>"<%= agent && agent.id == a.id ? " selected" : "" %>><%= HTML.escape(a.hostname) %></option>
+      <% end %>
+    </select>
+  </label>
+  <label>Host Group
+    <select name="group"<%= agent ? " disabled title=\"A single host is selected\"" : "" %>>
+      <% groups.each do |g| %>
+        <option value="<%= g.id %>"<%= g.id == group.id ? " selected" : "" %>><%= HTML.escape(g.name) %></option>
+      <% end %>
+    </select>
+  </label>
+  <% if resource == "disk" && !mounts.empty? %>
+    <label>Mount
+      <select name="mount">
+        <option value=""<%= mount_sel ? "" : " selected" %>>All mounts</option>
+        <% mounts.each do |m| %>
+          <option value="<%= HTML.escape(m) %>"<%= m == mount_sel ? " selected" : "" %>><%= HTML.escape(m) %></option>
+        <% end %>
+      </select>
+    </label>
+  <% end %>
+  <label>Range
+    <select name="range">
+      <% DASH_RANGES.each do |(d, label)| %>
+        <option value="<%= d %>"<%= d == range ? " selected" : "" %>><%= label %></option>
+      <% end %>
+    </select>
+  </label>
+  <div class="dash-save">
+    <button type="button" class="btn btn-small" id="dash-save-btn">Save Dashboard</button>
+    <span id="dash-save-box" hidden>
+      <input type="text" name="name" form="dash-save-form" maxlength="60" placeholder="Dashboard name" required>
+      <label class="check"><input type="checkbox" name="default" value="1" form="dash-save-form"> default</label>
+      <button type="submit" form="dash-save-form" class="btn btn-primary btn-small">Save</button>
+    </span>
+  </div>
+  <% unless saved.empty? %>
+    <label>Dashboard
+      <select id="dash-saved">
+        <option value=""<%= saved_sel ? "" : " selected" %>>Saved dashboards…</option>
+        <% saved.each do |n, qs| %>
+          <option value="/dashboards?<%= HTML.escape(qs) %>"<%= n == saved_sel ? " selected" : "" %>><%= HTML.escape(n) %><%= n == default_name ? " (default)" : "" %></option>
+        <% end %>
+      </select>
+    </label>
+    <% if saved_sel %>
+      <button type="submit" form="dash-delete-form" class="btn btn-small">Delete</button>
+    <% end %>
+  <% end %>
+  <noscript><button type="submit" class="btn">Show</button></noscript>
+</form>
+<form id="dash-save-form" method="post" action="/dashboards/save" hidden>
+  <input type="hidden" name="resource" value="<%= resource %>">
+  <input type="hidden" name="host" value="<%= agent ? HTML.escape(agent.hostname) : "" %>">
+  <input type="hidden" name="group" value="<%= group.id %>">
+  <input type="hidden" name="mount" value="<%= mount_sel ? HTML.escape(mount_sel) : "" %>">
+  <input type="hidden" name="range" value="<%= range %>">
+</form>
+<% if saved_sel %>
+  <form id="dash-delete-form" method="post" action="/dashboards/delete" hidden
+        onsubmit="return confirm('Delete this saved dashboard?')">
+    <input type="hidden" name="name" value="<%= HTML.escape(saved_sel) %>">
+  </form>
+<% end %>
+<script>
+  // Changing any picker reloads the page with the new choice.
+  document.querySelectorAll(".metrics-form select[name]").forEach(function (s) {
+    s.addEventListener("change", function () { s.form.submit(); });
+  });
+  var saved = document.getElementById("dash-saved");
+  if (saved) saved.addEventListener("change", function () {
+    window.location = saved.value || "/dashboards";
+  });
+  document.getElementById("dash-save-btn").addEventListener("click", function () {
+    var box = document.getElementById("dash-save-box");
+    box.hidden = !box.hidden;
+    if (!box.hidden) box.querySelector("input").focus();
+  });
+</script>
+
+<% if hosts.empty? %>
+  <p class="muted">No hosts to show<%= agent ? "" : " in #{HTML.escape(group.name)}" %>.</p>
+<% elsif cards.empty? %>
+  <p class="muted">No <%= DASH_RESOURCES.find { |(k, _)| k == resource }.not_nil![1] %> history for <%= agent ? HTML.escape(agent.hostname) : "the hosts in #{HTML.escape(group.name)}" %><%= mount_sel ? " on #{HTML.escape(mount_sel)}" : "" %> in this range.<%= resource == "disk" ? " Disk usage history starts when the server first receives percent-based Filesystem checks after this feature was added." : "" %></p>
+<% else %>
+  <% by_host.each do |host, host_cards| %>
+    <h2 class="dash-host"><a href="/metrics?host=<%= URI.encode_www_form(host) %>"><%= HTML.escape(host) %></a></h2>
+    <div class="dash-grid">
+      <% host_cards.each do |c| %>
+        <section class="chart-card">
+          <h2><%= HTML.escape(c.title) %> <span class="muted small"><%= c.summary %></span></h2>
+          <%= c.svg %>
+        </section>
+      <% end %>
+    </div>
+  <% end %>
+  <p class="muted small"><%= cards.size %> chart<%= cards.size == 1 ? "" : "s" %> across <%= by_host.size %> host<%= by_host.size == 1 ? "" : "s" %>. Solid line is the average per interval<%= resource == "network" ? "" : ", the faint line the peak" %>.<%= resource == "network" ? " Blue is inbound, amber outbound." : "" %></p>
+<% end %>

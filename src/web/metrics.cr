@@ -5,9 +5,9 @@ module JaneHQ
 
     # Inline-SVG line chart over [from, to]: a filled average line, an optional
     # fainter peak line, y axis 0..ymax. Gaps (host offline) are left as gaps.
-    def self.metric_chart(points : Array(MetricPoint), from : Int64, to : Int64,
-                          lines : Array({String, String, Proc(MetricPoint, Float64?)}),
-                          ymax : Float64, unit : String, gap : Int64) : String
+    def self.metric_chart(points : Array(T), from : Int64, to : Int64,
+                          lines : Array({String, String, Proc(T, Float64?)}),
+                          ymax : Float64, unit : String, gap : Int64) : String forall T
       w, h = 900, 220
       l, r, t, b = 44, 12, 10, 26
       pw, ph = (w - l - r).to_f, (h - t - b).to_f

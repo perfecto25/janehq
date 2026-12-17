@@ -786,6 +786,7 @@ module JaneHQ
       record_metrics(cnn, agent_id, m, now, Storage.swap_pct(payload.checks))
       m.interfaces.try { |ifaces| record_net(cnn, agent_id, ifaces, now) }
       m.system.try { |sys| record_sys(cnn, agent_id, sys, now) }
+      record_fs(cnn, agent_id, payload.checks, now)
       if tp = m.top_procs
         json = tp.to_json
         cnn.exec("INSERT INTO agent_procs (agent_id, updated_at, data) VALUES (?,?,?) " \
@@ -1347,4 +1348,5 @@ end
 require "./migrations"
 require "./net_storage"
 require "./sys_storage"
+require "./fs_storage"
 require "./host_storage"

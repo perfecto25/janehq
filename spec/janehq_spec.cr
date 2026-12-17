@@ -1267,3 +1267,24 @@ describe "system metrics" do
     end
   end
 end
+
+describe "filesystem usage history" do
+  it "records percent-based Filesystem checks per mount and ignores byte-based ones" do
+    storage = JaneHQ::Storage.new(":memory:")
+    json = JSON.parse(sample_report_json("web-01")).as_h
+    checks = json["checks"].as_a.dup
+    {% for c in [{"Filesystem /home", "42.5%"}, {"Filesystem /", "10%"}, {"Filesystem /data", "12.3 GB"}, {"Filesystem /home inode usage", "5%"}] %}
+      checks << JSON.parse(%({"name":"{{c[0].id}}","status":"ok","current":"{{c[1].id}}","threshold":"90%","message":""}))
+    {% end %}
+    json["checks"] = JSON::Any.new(checks)
+    now = Time.utc.to_unix
+    storage.persist(JaneHQ::Processor.decode(wire_bytes(json.to_json)), now)
+    agent = storage.agent_by_hostname("web-01").not_nil!
+    series = storage.fs_series(agent.id, now - 3600, now + 60, now: now)
+    series.keys.should contain("/home")
+    series.keys.should contain("/")
+    series.keys.should_not contain("/data")
+    series.keys.none?(&.includes?("inode")).should be_true
+    series["/home"].first.avg.should eq 42.5
+  end
+end
